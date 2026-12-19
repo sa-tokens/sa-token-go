@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "refactor/**"]
   pull_request:
-    branches: [main]
+    branches: [main, "refactor/**"]
 
 permissions:
   contents: read
@@ -20,8 +20,10 @@ jobs:
         with:
           go-version: "1.25"
 
+      # Pinned so that a new linter release cannot break CI on an unrelated change.
+      # 固定版本，避免 linter 发新版时让无关的改动挂掉 CI。
       - name: Install golangci-lint
-        run: go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
+        run: go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
 
       - name: Run golangci-lint
         run: |
@@ -50,14 +52,24 @@ jobs:
           done
 
   test:
-    name: Test
+    name: Test (Go ${{ matrix.go }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 1.25.x is the declared minimum; stable catches breakage on the newest release.
+        # 1.25.x 是声明的最低版本；stable 用来发现最新版本上的问题。
+        go: ["1.25.x", "stable"]
+    env:
+      # Never download a newer toolchain: the 1.25.x job must really build with 1.25.
+      # 禁止自动下载更新的工具链：1.25.x 这一项必须真的用 1.25 构建。
+      GOTOOLCHAIN: local
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
+          go-version: ${{ matrix.go }}
 
       - name: Run tests
         run: |
@@ -81,4 +93,57 @@ jobs:
           for dir in $(go work edit -json | python3 -c "import sys,json; [print(m['DiskPath']) for m in json.load(sys.stdin).get('Use',[])]"); do
             echo "=== build $dir ==="
             (cd "$dir" && go build ./...) || exit 1
+          done
+
+  go-version:
+    name: Minimum Go version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # A dependency update can silently raise the go directive and drop support
+      # for the declared minimum. Library modules must stay on go 1.25.0.
+      # 依赖更新可能悄悄抬高 go 指令，从而放弃对最低版本的支持。库模块必须保持 go 1.25.0。
+      - name: Check go directive of library modules
+        run: |
+          status=0
+          for f in core/go.mod stputil/go.mod storage/*/go.mod plugins/*/go.mod integrations/*/go.mod; do
+            got=$(sed -n 's/^go //p' "$f")
+            if [ "$got" != "1.25.0" ]; then
+              echo "$f declares go $got, want 1.25.0"
+              status=1
+            fi
+            if grep -q '^toolchain ' "$f"; then
+              echo "$f must not carry a toolchain directive"
+              status=1
+            fi
+          done
+          exit $status
+
+  vuln:
+    name: Vulnerability scan
+    runs-on: ubuntu-latest
+    # Informational for now: the fixes for golang.org/x/net (GO-2026-6603, 6611,
+    # 6612, 6617) and go.opentelemetry.io/otel (GO-2026-6974, 6975) require Go 1.26,
+    # which conflicts with the go 1.25.0 minimum. Make this job blocking once
+    # that is decided.
+    # 暂时只作提示：golang.org/x/net 与 go.opentelemetry.io/otel 的修复版本要求 Go 1.26，
+    # 与 go 1.25.0 的最低版本冲突。该问题决定之后再把此任务改为阻断。
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+
+      - name: Run govulncheck
+        run: |
+          for dir in $(go work edit -json | python3 -c "import sys,json; [print(m['DiskPath']) for m in json.load(sys.stdin).get('Use',[])]"); do
+            case "$dir" in ./examples*|./demo*) continue ;; esac
+            echo "=== govulncheck $dir ==="
+            (cd "$dir" && govulncheck ./...) || exit 1
           done
