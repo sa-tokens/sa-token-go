@@ -636,7 +636,65 @@ func (m *Manager) Kickout(ctx context.Context, loginID string, device ...string)
 失败分支都会中止请求链；被踢下线或被顶号的 Token 无法通过续期、`LoginByToken`、Token-Session 等途径复活；
 封禁等级的比较方向正确；`matchPermission` 没有过度匹配；banner 与监听器不会打印密钥或 Token。
 
-## 11. 尚未覆盖的范围
+## 11. P0 执行记录（2026-12-19，分支 `refactor/v0.3`）
+
+P0 已完成，以下是执行中与计划不一致或新发现的事项。
+
+**依赖更新的实际结果。** 四个依赖的最新版要求 Go 1.26，与「最低 Go 保持 1.25」冲突，因此停在支持 1.25 的最高版本：
+
+| 依赖 | 计划中的目标 | 实际升到 | 原因 |
+|---|---|---|---|
+| `redis/go-redis/v9` | v9.24.1 | v9.22.0 | v9.23.0 起要求 Go 1.26 |
+| `labstack/echo/v4` | v4.16.6 | v4.16.0 | v4.16.1 起要求 Go 1.26 |
+| `gofiber/fiber/v3` | v3.8.0 | v3.5.0 | v3.6.0 起要求 Go 1.26 |
+| `kataras/iris/v12` | v12.2.12 | v12.2.11（未动） | v12.2.12 要求 Go 1.26 |
+
+其余依赖按 §3.4 升到最新。`examples/kratos/kratos-example` 未更新（其 grpc 依赖的新版同样要求 Go 1.26）。
+间接依赖只随直接依赖按需上移，没有执行 `go get -u`：后者会把 `golang.org/x/sync` 等拉到要求 Go 1.26 的版本。
+
+**govulncheck 结果。** core、stputil、storage、sso、chi、fiber、fiberv3、hertz、iris、kratos 无已知漏洞
+（fiber、fiberv3、iris 的 brotli GO-2026-6888 已通过升到 v1.2.7 修复）。仍然存在的：
+
+| 模块 | 漏洞 | 所在依赖 | 修复版本 | 状态 |
+|---|---|---|---|---|
+| echo、gin、go-zero | GO-2026-6603、6611、6612、6617（HTTP/2 服务端拒绝服务） | `golang.org/x/net` | v0.60.0 | 修复版要求 Go 1.26，未升 |
+| gf、go-zero | GO-2026-6974、6975 | `go.opentelemetry.io/otel` | v1.47.0 | 修复版要求 Go 1.26，未升 |
+
+这几条都在间接依赖里，库的 `go.mod` 只规定最低版本，使用者可以在自己的项目里把它们升上去。
+但只要库模块声明 `go 1.25.0`，就无法在本仓库内把最低版本抬到修复版。**这需要决定**：
+要么把 echo、gin、go-zero、gf 四个 integration（或全部模块）的最低版本提到 Go 1.26，要么接受现状并在文档中提示。
+CI 的 govulncheck 任务暂时设为不阻断，决定之后改回阻断。
+
+**新发现的缺陷**（并入 §6）：
+
+| # | 位置 | 问题 | 状态 |
+|---|---|---|---|
+| Q23 | `storage/memory/memory.go` `Get` / `Exists` / `TTL` | 释放读锁后才读条目字段，而 `SetKeepTTL`、`Expire` 会原地修改条目；`IsLogin` 触发的异步续期会撞上，`core/manager` 的测试在 `-race` 下失败（与依赖无关，基线上即可复现） | **已修复**，附回归测试 |
+| Q24 | `core/manager/manager.go:706`、`safe.go:64` | `GetDisableTime`、`GetSafeTime` 用 `int64(ttl.Seconds())` 换算。内存驱动的哨兵值是 -1 秒 / -2 秒，Redis 驱动返回的是 -1 纳秒 / -2 纳秒，换算后都是 0。于是在 Redis 上，永久封禁与未封禁都返回 0，而不是 -1 与 -2 | 待 A1 统一 TTL 语义时修复 |
+| Q25 | `core/manager/manager.go:197` | `IsConcurrent=false` 时，再次登录把旧 Token 标记为 `KICK_OUT` 而不是 `BE_REPLACED`，客户端无法区分「被管理员踢下线」与「在别处登录」（Java 版此处是「被顶下线」） | 待确认是否改 |
+| Q26 | `core/builder/builder.go` `Validate` | Builder 不校验 `Timeout`，`Timeout(-2)` 能通过；`Config.Validate` 会拒绝 | 随 A10 消失 |
+| Q27 | `storage/redis/redis_test.go` | redis 驱动原先没有任何有效测试（唯一的用例被整段注释掉） | 已接入一致性套件 |
+
+**两个驱动目前的四处行为差异**（由 `storagetest.Quirks` 显式声明并断言，A1 步 ④ 逐条消除）：
+
+| 行为 | memory | redis |
+|---|---|---|
+| `Expire` 作用于不存在的键 | 返回错误 | 返回 nil |
+| `Expire(key, 0)` | 改为永不过期 | 删除该键 |
+| `TTL` 作用于不存在的键 | `-2s` + 错误 | `-2ns` + nil |
+| `TTL` 的哨兵值单位 | 秒 | 纳秒 |
+
+核心代码里所有 `Expire` 调用都先判断了时长大于 0，所以第二条目前不会触发；第三、四条就是 Q24 的成因。
+
+**测试护栏现状。** `core/manager` 覆盖率 29.6% → 46.8%，`core/builder` 0% → 46.0%。
+特征测试中标有 `KNOWN DEFECT` 的用例固定的是错误行为（Q16、S7、空前缀、Builder 丢配置等），修复时必须同步修改对应用例。
+`stputil` 的导出面快照在 `stputil/testdata/exported_api.golden`（236 行）。
+
+**未做的部分。** `core/oauth2` 与 `plugins/sso` 的特征测试没有写：它们现有的值是结构体指针，
+要到 A1 步 ③ 改存 JSON 时才有稳定的格式可以固定，届时与迁移 PR 一起补。
+Actions 仍按 tag 引用，未改为 commit SHA（S25）。
+
+## 12. 尚未覆盖的范围
 
 - 各 integration 的 `export.go` 只看了函数签名；`context.go` 只看了取 Token 的方法，没看写 Cookie 与取客户端 IP 的部分。
 - `core/listener/listener.go` 只做了锁与日志方面的检查；`core/oauth2/scope` 未读。
