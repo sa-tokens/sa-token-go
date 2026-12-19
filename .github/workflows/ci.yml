@@ -18,7 +18,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
+          go-version: "1.26"
 
       # Pinned so that a new linter release cannot break CI on an unrelated change.
       # 固定版本，避免 linter 发新版时让无关的改动挂掉 CI。
@@ -57,12 +57,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 1.25.x is the declared minimum; stable catches breakage on the newest release.
-        # 1.25.x 是声明的最低版本；stable 用来发现最新版本上的问题。
-        go: ["1.25.x", "stable"]
+        # 1.26.x is the declared minimum; stable catches breakage on the newest release.
+        # 1.26.x 是声明的最低版本；stable 用来发现最新版本上的问题。
+        go: ["1.26.x", "stable"]
     env:
-      # Never download a newer toolchain: the 1.25.x job must really build with 1.25.
-      # 禁止自动下载更新的工具链：1.25.x 这一项必须真的用 1.25 构建。
+      # Never download a newer toolchain: the 1.26.x job must really build with 1.26.
+      # 禁止自动下载更新的工具链：1.26.x 这一项必须真的用 1.26 构建。
       GOTOOLCHAIN: local
       # Enables the tests that need a real Redis (storage/redis conformance suite).
       # 启用需要真实 Redis 的测试（storage/redis 的一致性套件）。
@@ -99,7 +99,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
+          go-version: "1.26"
 
       - name: Build all modules
         run: |
@@ -115,15 +115,15 @@ jobs:
       - uses: actions/checkout@v4
 
       # A dependency update can silently raise the go directive and drop support
-      # for the declared minimum. Library modules must stay on go 1.25.0.
-      # 依赖更新可能悄悄抬高 go 指令，从而放弃对最低版本的支持。库模块必须保持 go 1.25.0。
+      # for the declared minimum. Library modules must stay on go 1.26.0.
+      # 依赖更新可能悄悄抬高 go 指令，从而放弃对最低版本的支持。库模块必须保持 go 1.26.0。
       - name: Check go directive of library modules
         run: |
           status=0
           for f in core/go.mod stputil/go.mod storage/*/go.mod plugins/*/go.mod integrations/*/go.mod; do
             got=$(sed -n 's/^go //p' "$f")
-            if [ "$got" != "1.25.0" ]; then
-              echo "$f declares go $got, want 1.25.0"
+            if [ "$got" != "1.26.0" ]; then
+              echo "$f declares go $got, want 1.26.0"
               status=1
             fi
             if grep -q '^toolchain ' "$f"; then
@@ -136,13 +136,9 @@ jobs:
   vuln:
     name: Vulnerability scan
     runs-on: ubuntu-latest
-    # Informational for now: the fixes for golang.org/x/net (GO-2026-6603, 6611,
-    # 6612, 6617) and go.opentelemetry.io/otel (GO-2026-6974, 6975) require Go 1.26,
-    # which conflicts with the go 1.25.0 minimum. Make this job blocking once
-    # that is decided.
-    # 暂时只作提示：golang.org/x/net 与 go.opentelemetry.io/otel 的修复版本要求 Go 1.26，
-    # 与 go 1.25.0 的最低版本冲突。该问题决定之后再把此任务改为阻断。
-    continue-on-error: true
+    # Blocking: minimum is now Go 1.26, so the x/net and otel vulnerability fixes
+    # are compatible. All reachable vulnerabilities must be absent.
+    # 阻断：最低版本已提到 Go 1.26，x/net 和 otel 的漏洞修复已兼容，不再豁免。
     steps:
       - uses: actions/checkout@v4
 

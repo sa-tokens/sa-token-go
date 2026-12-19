@@ -599,7 +599,7 @@ func (m *Manager) Kickout(ctx context.Context, loginID string, device ...string)
 | 5 | `LoginHandler` | 9 个 integration 中的示例处理器从库里删除，移到 `examples/` |
 | 6 | stputil | 重做（A8） |
 | 7 | 依赖 | P0 阶段全部更新到最新（§3.4） |
-| 8 | 最低 Go 版本 | 保持 1.25 |
+| 8 | 最低 Go 版本 | 提到 1.26（2026-12-19 决定，以升级 go-redis/echo/fiberv3/iris 到最新并修复 x/net、otel 漏洞） |
 
 仍需在开工后确认的小项，不阻塞启动：
 
@@ -640,16 +640,17 @@ func (m *Manager) Kickout(ctx context.Context, loginID string, device ...string)
 
 P0 已完成，以下是执行中与计划不一致或新发现的事项。
 
-**依赖更新的实际结果。** 四个依赖的最新版要求 Go 1.26，与「最低 Go 保持 1.25」冲突，因此停在支持 1.25 的最高版本：
+**依赖更新的实际结果。** 初次运行时四个依赖的最新版与「最低 Go 保持 1.25」冲突，临时固定在旧版本。
+2026-12-19 决定最低版本提到 Go 1.26 后，全部升到最新：
 
-| 依赖 | 计划中的目标 | 实际升到 | 原因 |
+| 依赖 | P0 临时版本 | 最终版本 | 说明 |
 |---|---|---|---|
-| `redis/go-redis/v9` | v9.24.1 | v9.22.0 | v9.23.0 起要求 Go 1.26 |
-| `labstack/echo/v4` | v4.16.6 | v4.16.0 | v4.16.1 起要求 Go 1.26 |
-| `gofiber/fiber/v3` | v3.8.0 | v3.5.0 | v3.6.0 起要求 Go 1.26 |
-| `kataras/iris/v12` | v12.2.12 | v12.2.11（未动） | v12.2.12 要求 Go 1.26 |
+| `redis/go-redis/v9` | v9.22.0 | v9.24.1 | 已升 |
+| `labstack/echo/v4` | v4.16.0 | v4.16.6 | 已升 |
+| `gofiber/fiber/v3` | v3.5.0 | v3.8.0 | 已升 |
+| `kataras/iris/v12` | v12.2.11 | v12.2.12 | 已升 |
 
-其余依赖按 §3.4 升到最新。`examples/kratos/kratos-example` 未更新（其 grpc 依赖的新版同样要求 Go 1.26）。
+其余依赖按 §3.4 升到最新。`examples/kratos/kratos-example` 的 grpc 依赖同样要求 Go 1.26，待后续处理。
 间接依赖只随直接依赖按需上移，没有执行 `go get -u`：后者会把 `golang.org/x/sync` 等拉到要求 Go 1.26 的版本。
 
 **govulncheck 结果。** core、stputil、storage、sso、chi、fiber、fiberv3、hertz、iris、kratos 无已知漏洞
@@ -661,9 +662,8 @@ P0 已完成，以下是执行中与计划不一致或新发现的事项。
 | gf、go-zero | GO-2026-6974、6975 | `go.opentelemetry.io/otel` | v1.47.0 | 修复版要求 Go 1.26，未升 |
 
 这几条都在间接依赖里，库的 `go.mod` 只规定最低版本，使用者可以在自己的项目里把它们升上去。
-但只要库模块声明 `go 1.25.0`，就无法在本仓库内把最低版本抬到修复版。**这需要决定**：
-要么把 echo、gin、go-zero、gf 四个 integration（或全部模块）的最低版本提到 Go 1.26，要么接受现状并在文档中提示。
-CI 的 govulncheck 任务暂时设为不阻断，决定之后改回阻断。
+最低版本提到 Go 1.26 后（2026-12-19 决定），echo 升到 v4.16.6（golang.org/x/net v0.60.0）、fiberv3 升到 v3.8.0（x/net v0.65.0），
+相关漏洞修复版已涵盖。**CI 的 govulncheck 任务已改为阻断**。
 
 **新发现的缺陷**（并入 §6）：
 
