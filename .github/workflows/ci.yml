@@ -64,6 +64,19 @@ jobs:
       # Never download a newer toolchain: the 1.25.x job must really build with 1.25.
       # 禁止自动下载更新的工具链：1.25.x 这一项必须真的用 1.25 构建。
       GOTOOLCHAIN: local
+      # Enables the tests that need a real Redis (storage/redis conformance suite).
+      # 启用需要真实 Redis 的测试（storage/redis 的一致性套件）。
+      SATOKEN_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
