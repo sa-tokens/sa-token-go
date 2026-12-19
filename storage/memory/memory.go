@@ -53,6 +53,25 @@ func NewStorageWithCleanupInterval(interval time.Duration) adapter.Storage {
 	return s
 }
 
+// load returns a copy of the item stored at key, taken while holding the read lock.
+// load 在持有读锁的情况下返回 key 对应条目的副本。
+//
+// Callers must not read fields through the *item kept in the map after the lock
+// is released: SetKeepTTL and Expire modify that item in place, so such a read
+// races with them. Working on a copy keeps every later check lock-free and safe.
+// 释放锁之后不能再通过 map 里的 *item 读字段：SetKeepTTL 与 Expire 会原地修改该条目，
+// 这样的读取会与它们产生数据竞争。拿到副本后，后续判断无需加锁也是安全的。
+func (s *Storage) load(key string) (item, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	it, exists := s.data[key]
+	if !exists {
+		return item{}, false
+	}
+	return *it, true
+}
+
 // Set 设置键值对
 func (s *Storage) Set(key string, value any, expiration time.Duration) error {
 	s.mu.Lock()
@@ -100,9 +119,7 @@ func (s *Storage) SetKeepTTL(key string, value any) error {
 func (s *Storage) Get(key string) (any, error) {
 	now := time.Now().Unix()
 
-	s.mu.RLock()
-	item, exists := s.data[key]
-	s.mu.RUnlock()
+	item, exists := s.load(key)
 
 	if !exists {
 		return nil, ErrKeyNotFound
@@ -132,9 +149,7 @@ func (s *Storage) Delete(keys ...string) error {
 func (s *Storage) Exists(key string) bool {
 	now := time.Now().Unix()
 
-	s.mu.RLock()
-	item, exists := s.data[key]
-	s.mu.RUnlock()
+	item, exists := s.load(key)
 
 	if !exists {
 		return false
@@ -192,9 +207,7 @@ func (s *Storage) Expire(key string, expiration time.Duration) error {
 func (s *Storage) TTL(key string) (time.Duration, error) {
 	now := time.Now().Unix()
 
-	s.mu.RLock()
-	item, exists := s.data[key]
-	s.mu.RUnlock()
+	item, exists := s.load(key)
 
 	if !exists {
 		return -2 * time.Second, ErrKeyNotFound
