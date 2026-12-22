@@ -43,7 +43,7 @@ func main() {
     
     // 创建 Fiber 应用
     app := fiber.New()
-    app.Post("/login", plugin.LoginHandler)
+    app.Post("/login", loginHandler) // your own login handler | 你自己的登录处理器
     
     // 受保护路由组
     api := app.Group("/api")

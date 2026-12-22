@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"time"
@@ -89,7 +90,7 @@ func authorizeHandler(c *gin.Context) {
 
 	userID := "user123"
 
-	authCode, err := oauth2Server.GenerateAuthorizationCode(
+	authCode, err := oauth2Server.GenerateAuthorizationCode(context.Background(),
 		clientID,
 		redirectURI,
 		userID,
@@ -129,7 +130,7 @@ func handleAuthorizationCodeGrant(c *gin.Context) {
 	clientSecret := c.PostForm("client_secret")
 	redirectURI := c.PostForm("redirect_uri")
 
-	accessToken, err := oauth2Server.ExchangeCodeForToken(
+	accessToken, err := oauth2Server.ExchangeCodeForToken(context.Background(),
 		code,
 		clientID,
 		clientSecret,
@@ -154,7 +155,7 @@ func handleRefreshTokenGrant(c *gin.Context) {
 	clientID := c.PostForm("client_id")
 	clientSecret := c.PostForm("client_secret")
 
-	accessToken, err := oauth2Server.RefreshAccessToken(
+	accessToken, err := oauth2Server.RefreshAccessToken(context.Background(),
 		refreshToken,
 		clientID,
 		clientSecret,
@@ -183,7 +184,7 @@ func userinfoHandler(c *gin.Context) {
 	var token string
 	fmt.Sscanf(authHeader, "Bearer %s", &token)
 
-	accessToken, err := oauth2Server.ValidateAccessToken(token)
+	accessToken, err := oauth2Server.ValidateAccessToken(context.Background(), token)
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid access token"})
 		return
@@ -201,7 +202,7 @@ func userinfoHandler(c *gin.Context) {
 func revokeHandler(c *gin.Context) {
 	token := c.PostForm("token")
 
-	if err := oauth2Server.RevokeToken(token); err != nil {
+	if err := oauth2Server.RevokeToken(context.Background(), token); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}

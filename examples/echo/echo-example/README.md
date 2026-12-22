@@ -43,7 +43,7 @@ func main() {
     
     // 创建 Echo 实例
     e := echo.New()
-    e.POST("/login", plugin.LoginHandler)
+    e.POST("/login", loginHandler) // your own login handler | 你自己的登录处理器
     
     // 受保护路由组
     api := e.Group("/api")

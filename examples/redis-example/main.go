@@ -45,16 +45,18 @@ func main() {
 	}
 
 	// 创建 Manager
-	stputil.SetManager(
-		core.NewBuilder().
-			Storage(redisStorage).
-			TokenName("Authorization").
-			TokenStyle(core.TokenStyleRandom64).
-			Timeout(3600).        // 1 hour | 1小时
-			KeyPrefix("satoken"). // 设计开头标识
-			IsPrintBanner(true).
-			Build(),
-	)
+	mgr, err := core.NewBuilder().
+		Storage(redisStorage).
+		TokenName("Authorization").
+		TokenStyle(core.TokenStyleRandom64).
+		Timeout(3600).        // 1 hour | 1小时
+		KeyPrefix("satoken"). // 设计开头标识
+		IsPrintBanner(true).
+		Build()
+	if err != nil {
+		log.Fatalf("build manager: %v", err)
+	}
+	stputil.SetManager(mgr)
 
 	fmt.Println("📌 当前配置：")
 	fmt.Println("   - Storage 层前缀: \"\" (空)")
@@ -103,8 +105,8 @@ func main() {
 	// Get session | 获取 Session
 	fmt.Println("6. Session management | Session 管理")
 	sess, _ := stputil.GetSession(1000)
-	sess.Set("username", "admin")
-	sess.Set("email", "admin@example.com")
+	sess.Set(context.Background(), "username", "admin")
+	sess.Set(context.Background(), "email", "admin@example.com")
 	fmt.Println("✅ Session data saved")
 
 	username := sess.GetString("username")

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/sa-tokens/sa-token-go/core"
@@ -14,11 +15,14 @@ func main() {
 	fmt.Println()
 
 	// 1. Simple function listener
-	manager := core.NewBuilder().
+	manager, err := core.NewBuilder().
 		Storage(memory.NewStorage()).
 		TokenName("Authorization").
 		Timeout(7200).
 		Build()
+	if err != nil {
+		log.Fatalf("build manager: %v", err)
+	}
 
 	manager.RegisterFunc(core.EventLogin, func(data *core.EventData) {
 		fmt.Printf("[LOGIN] User %s logged in with token %s\n", data.LoginID, data.Token[:20]+"...")

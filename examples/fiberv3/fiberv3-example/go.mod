@@ -4,10 +4,10 @@ go 1.25.0
 
 require (
 	github.com/gofiber/fiber/v3 v3.5.0
-	github.com/sa-tokens/sa-token-go/core v0.2.4
-	github.com/sa-tokens/sa-token-go/integrations/fiberv3 v0.2.4
-	github.com/sa-tokens/sa-token-go/storage/memory v0.2.4
-	github.com/sa-tokens/sa-token-go/stputil v0.2.4
+	github.com/sa-tokens/sa-token-go/core v0.3.0
+	github.com/sa-tokens/sa-token-go/integrations/fiberv3 v0.3.0
+	github.com/sa-tokens/sa-token-go/storage/memory v0.3.0
+	github.com/sa-tokens/sa-token-go/stputil v0.3.0
 )
 
 require (

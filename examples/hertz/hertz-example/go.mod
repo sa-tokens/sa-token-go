@@ -5,10 +5,10 @@ go 1.25.4
 require (
 	github.com/apache/thrift v0.25.0
 	github.com/cloudwego/hertz v0.10.6
-	github.com/sa-tokens/sa-token-go/core v0.2.4
-	github.com/sa-tokens/sa-token-go/integrations/hertz v0.2.4
-	github.com/sa-tokens/sa-token-go/storage/memory v0.2.4
-	github.com/sa-tokens/sa-token-go/stputil v0.2.4
+	github.com/sa-tokens/sa-token-go/core v0.3.0
+	github.com/sa-tokens/sa-token-go/integrations/hertz v0.3.0
+	github.com/sa-tokens/sa-token-go/storage/memory v0.3.0
+	github.com/sa-tokens/sa-token-go/stputil v0.3.0
 )
 
 require (

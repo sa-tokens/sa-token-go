@@ -46,7 +46,7 @@ func main() {
     
     // 设置路由
     r := chi.NewRouter()
-    r.Post("/login", plugin.LoginHandler)
+    r.Post("/login", loginHandler) // your own login handler | 你自己的登录处理器
     
     r.Group(func(r chi.Router) {
         r.Use(plugin.AuthMiddleware())

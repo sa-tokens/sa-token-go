@@ -4,8 +4,8 @@ go 1.25.0
 
 require (
 	github.com/gogf/gf/v2 v2.10.7
-	github.com/sa-tokens/sa-token-go/integrations/gf v0.2.4
-	github.com/sa-tokens/sa-token-go/storage/memory v0.2.4
+	github.com/sa-tokens/sa-token-go/integrations/gf v0.3.0
+	github.com/sa-tokens/sa-token-go/storage/memory v0.3.0
 )
 
 require (
@@ -33,8 +33,8 @@ require (
 	github.com/olekukonko/ll v0.1.8 // indirect
 	github.com/olekukonko/tablewriter v1.1.4 // indirect
 	github.com/panjf2000/ants/v2 v2.12.1 // indirect
-	github.com/sa-tokens/sa-token-go/core v0.2.4 // indirect
-	github.com/sa-tokens/sa-token-go/stputil v0.2.4 // indirect
+	github.com/sa-tokens/sa-token-go/core v0.3.0 // indirect
+	github.com/sa-tokens/sa-token-go/stputil v0.3.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/otel v1.45.0 // indirect
 	go.opentelemetry.io/otel/metric v1.45.0 // indirect

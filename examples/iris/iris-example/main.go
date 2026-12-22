@@ -7,23 +7,24 @@ import (
 	"github.com/sa-tokens/sa-token-go/core"
 	sairis "github.com/sa-tokens/sa-token-go/integrations/iris"
 	"github.com/sa-tokens/sa-token-go/storage/memory"
+	"github.com/sa-tokens/sa-token-go/stputil"
 )
 
 func main() {
 	// 初始化存储 | Initialize storage
 	storage := memory.NewStorage()
 
-	// 创建配置（只需要 sairis 包!） | Create config (only need sairis package!)
-	config := sairis.DefaultConfig()
-	config.TokenName = "token"
-	config.Timeout = 7200
-	config.IsPrintBanner = true
-
-	// 创建管理器 | Create manager
-	manager := sairis.NewManager(storage, config)
-
-	// 设置全局管理器 | Set global manager
-	sairis.SetManager(manager)
+	// 初始化管理器 | Initialize manager
+	manager, err := core.NewBuilder().
+		Storage(storage).
+		TokenName("token").
+		Timeout(7200).
+		IsPrintBanner(true).
+		Build()
+	if err != nil {
+		log.Fatalf("build manager: %v", err)
+	}
+	stputil.SetManager(manager)
 
 	// 创建 Iris 插件 | Create Iris plugin
 	plugin := sairis.NewPlugin(manager)
@@ -45,7 +46,7 @@ func main() {
 			return
 		}
 
-		token, err := sairis.Login(userID)
+		token, err := stputil.Login(userID)
 		if err != nil {
 			c.StatusCode(iris.StatusInternalServerError)
 			_ = c.JSON(iris.Map{"error": err.Error()})
@@ -71,7 +72,7 @@ func main() {
 			return
 		}
 
-		if err := sairis.LogoutByToken(token); err != nil {
+		if err := stputil.LogoutByToken(token); err != nil {
 			c.StatusCode(iris.StatusInternalServerError)
 			_ = c.JSON(iris.Map{"error": err.Error()})
 			return
@@ -93,13 +94,13 @@ func main() {
 			return
 		}
 
-		if !sairis.IsLogin(token) {
+		if !stputil.IsLogin(token) {
 			c.StatusCode(iris.StatusUnauthorized)
 			_ = c.JSON(iris.Map{"error": "未登录"})
 			return
 		}
 
-		loginID, _ := sairis.GetLoginID(token)
+		loginID, _ := stputil.GetLoginID(token)
 		_ = c.JSON(iris.Map{
 			"message":  "已登录",
 			"login_id": loginID,

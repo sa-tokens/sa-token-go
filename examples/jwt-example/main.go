@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 
 	"github.com/sa-tokens/sa-token-go/core"
 	"github.com/sa-tokens/sa-token-go/storage/memory"
@@ -13,15 +14,17 @@ func main() {
 	fmt.Println()
 
 	// 初始化使用 JWT Token 风格
-	stputil.SetManager(
-		core.NewBuilder().
-			Storage(memory.NewStorage()).
-			TokenName("Authorization").
-			TokenStyle(core.TokenStyleJWT).               // 使用 JWT
-			JwtSecretKey("your-256-bit-secret-key-here"). // JWT 密钥
-			Timeout(3600).                                // 1小时过期
-			Build(),
-	)
+	mgr, err := core.NewBuilder().
+		Storage(memory.NewStorage()).
+		TokenName("Authorization").
+		TokenStyle(core.TokenStyleJWT).                    // 使用 JWT
+		JwtSecretKey("change-me-to-a-random-32-byte-key"). // JWT 密钥
+		Timeout(3600).                                     // 1小时过期
+		Build()
+	if err != nil {
+		log.Fatalf("build manager: %v", err)
+	}
+	stputil.SetManager(mgr)
 
 	fmt.Println("1. 使用 JWT 登录")
 	token, err := stputil.Login(1000)

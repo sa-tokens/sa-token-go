@@ -4,9 +4,9 @@ go 1.26.0
 
 require (
 	github.com/redis/go-redis/v9 v9.24.1
-	github.com/sa-tokens/sa-token-go/core v0.2.4
-	github.com/sa-tokens/sa-token-go/storage/redis v0.2.4
-	github.com/sa-tokens/sa-token-go/stputil v0.2.4
+	github.com/sa-tokens/sa-token-go/core v0.3.0
+	github.com/sa-tokens/sa-token-go/storage/redis v0.3.0
+	github.com/sa-tokens/sa-token-go/stputil v0.3.0
 )
 
 require (

@@ -44,7 +44,7 @@ func main() {
     
     // 设置路由
     r := gin.Default()
-    r.POST("/login", plugin.LoginHandler)
+    r.POST("/login", loginHandler) // your own login handler | 你自己的登录处理器
     r.GET("/user", plugin.AuthMiddleware(), plugin.UserInfoHandler)
     
     r.Run(":8080")

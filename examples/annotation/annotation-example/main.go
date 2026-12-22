@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log"
 	"net/http"
 	"time"
 
@@ -13,11 +14,13 @@ import (
 
 func init() {
 	// 初始化StpUtil
-	stputil.SetManager(
-		core.NewBuilder().
-			Storage(memory.NewStorage()).
-			Build(),
-	)
+	mgr, err := core.NewBuilder().
+		Storage(memory.NewStorage()).
+		Build()
+	if err != nil {
+		log.Fatalf("build manager: %v", err)
+	}
+	stputil.SetManager(mgr)
 }
 
 // 处理器结构体

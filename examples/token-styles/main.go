@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/sa-tokens/sa-token-go/core"
@@ -36,13 +37,16 @@ func demoTokenStyle(style core.TokenStyle, name string) {
 
 	// Initialize manager with specific token style
 	// 使用特定 Token 风格初始化管理器
-	manager := core.NewBuilder().
+	manager, err := core.NewBuilder().
 		Storage(memory.NewStorage()).
 		TokenStyle(style).
 		Timeout(3600).
-		JwtSecretKey("my-secret-key-123"). // For JWT style | 用于JWT风格
+		JwtSecretKey("change-me-to-a-random-32-byte-key"). // For JWT style | 用于JWT风格
 		IsPrintBanner(false).
 		Build()
+	if err != nil {
+		log.Fatalf("build manager: %v", err)
+	}
 
 	stputil.SetManager(manager)
 

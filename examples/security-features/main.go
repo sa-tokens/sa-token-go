@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/sa-tokens/sa-token-go/core"
@@ -11,11 +13,14 @@ import (
 
 func main() {
 	storage := memory.NewStorage()
-	manager := core.NewBuilder().
+	manager, err := core.NewBuilder().
 		Storage(storage).
 		Timeout(3600).
 		IsPrintBanner(false).
 		Build()
+	if err != nil {
+		log.Fatalf("build manager: %v", err)
+	}
 
 	stputil.SetManager(manager)
 
@@ -29,24 +34,24 @@ func main() {
 func demoNonce(manager *core.Manager) {
 	fmt.Println("=== Nonce Anti-Replay Demo ===")
 
-	nonce, err := manager.GenerateNonce()
+	nonce, err := manager.GenerateNonce(context.Background())
 	if err != nil {
 		fmt.Printf("Error generating nonce: %v\n", err)
 		return
 	}
 	fmt.Printf("Generated Nonce: %s\n", nonce)
 
-	valid := manager.VerifyNonce(nonce)
+	valid := manager.VerifyNonce(context.Background(), nonce)
 	fmt.Printf("First verification: %v (should be true)\n", valid)
 
-	valid = manager.VerifyNonce(nonce)
+	valid = manager.VerifyNonce(context.Background(), nonce)
 	fmt.Printf("Second verification: %v (should be false - replay attack prevented)\n", valid)
 }
 
 func demoRefreshToken(manager *core.Manager) {
 	fmt.Println("=== Refresh Token Demo ===")
 
-	tokenInfo, err := manager.LoginWithRefreshToken("user1000", "web")
+	tokenInfo, err := manager.LoginWithRefreshToken(context.Background(), "user1000", "web")
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
@@ -57,14 +62,14 @@ func demoRefreshToken(manager *core.Manager) {
 	fmt.Printf("Expires at: %s\n", time.Unix(tokenInfo.ExpireTime, 0).Format(time.RFC3339))
 
 	fmt.Println("\nRefreshing access token...")
-	newTokenInfo, err := manager.RefreshAccessToken(tokenInfo.RefreshToken)
+	newTokenInfo, err := manager.RefreshAccessToken(context.Background(), tokenInfo.RefreshToken)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
 	}
 
 	fmt.Printf("New Access Token: %s\n", newTokenInfo.AccessToken[:40]+"...")
-	fmt.Printf("Same Refresh Token: %v\n", newTokenInfo.RefreshToken == tokenInfo.RefreshToken)
+	fmt.Printf("Refresh Token rotated | 刷新令牌已轮换: %v\n", newTokenInfo.RefreshToken != tokenInfo.RefreshToken)
 }
 
 func demoOAuth2(manager *core.Manager) {
@@ -82,7 +87,7 @@ func demoOAuth2(manager *core.Manager) {
 	oauth2Server.RegisterClient(client)
 	fmt.Println("Client registered")
 
-	authCode, err := oauth2Server.GenerateAuthorizationCode(
+	authCode, err := oauth2Server.GenerateAuthorizationCode(context.Background(),
 		"webapp123",
 		"http://localhost:8080/callback",
 		"user1000",
@@ -94,7 +99,7 @@ func demoOAuth2(manager *core.Manager) {
 	}
 	fmt.Printf("Authorization Code: %s\n", authCode.Code[:20]+"...")
 
-	accessToken, err := oauth2Server.ExchangeCodeForToken(
+	accessToken, err := oauth2Server.ExchangeCodeForToken(context.Background(),
 		authCode.Code,
 		"webapp123",
 		"secret456",
@@ -111,7 +116,7 @@ func demoOAuth2(manager *core.Manager) {
 	fmt.Printf("Refresh Token: %s\n", accessToken.RefreshToken[:20]+"...")
 	fmt.Printf("Scopes: %v\n", accessToken.Scopes)
 
-	validated, err := oauth2Server.ValidateAccessToken(accessToken.Token)
+	validated, err := oauth2Server.ValidateAccessToken(context.Background(), accessToken.Token)
 	if err != nil {
 		fmt.Printf("Validation error: %v\n", err)
 		return
@@ -119,7 +124,7 @@ func demoOAuth2(manager *core.Manager) {
 	fmt.Printf("Token validated for user: %s\n", validated.UserID)
 
 	fmt.Println("\nRefreshing OAuth2 token...")
-	newToken, err := oauth2Server.RefreshAccessToken(accessToken.RefreshToken, "webapp123", "secret456")
+	newToken, err := oauth2Server.RefreshAccessToken(context.Background(), accessToken.RefreshToken, "webapp123", "secret456")
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 
@@ -23,13 +24,15 @@ type SysUser struct {
 
 func main() {
 	// 初始化 sa-token
-	stputil.SetManager(
-		core.NewBuilder().
-			Storage(memory.NewStorage()).
-			KeyPrefix("satoken").
-			IsPrintBanner(false).
-			Build(),
-	)
+	mgr, err := core.NewBuilder().
+		Storage(memory.NewStorage()).
+		KeyPrefix("satoken").
+		IsPrintBanner(false).
+		Build()
+	if err != nil {
+		log.Fatalf("build manager: %v", err)
+	}
+	stputil.SetManager(mgr)
 
 	// 模拟用户登录
 	userID := "1000"
@@ -56,9 +59,9 @@ func main() {
 
 	// 3. 将完整的用户对象存入 Session（Account-Session）
 	sess, _ := stputil.GetSession(userID)
-	sess.Set("user", userFromDB) // ← 完整的 User 对象存在 Session 中
-	sess.Set("lastLoginTime", "2025-10-25 10:00:00")
-	sess.Set("loginIP", "192.168.1.100")
+	sess.Set(context.Background(), "user", userFromDB) // ← 完整的 User 对象存在 Session 中
+	sess.Set(context.Background(), "lastLoginTime", "2025-10-25 10:00:00")
+	sess.Set(context.Background(), "loginIP", "192.168.1.100")
 
 	fmt.Printf("📦 Redis 存储结构：\n\n")
 	fmt.Printf("   1️⃣  Token 键（只存 loginID）:\n")

@@ -47,7 +47,7 @@ func init() {
         core.NewBuilder().
             Storage(memory.NewStorage()).
             TokenStyle(core.TokenStyleJWT).                    // 使用 JWT
-            JwtSecretKey("your-256-bit-secret-key-here").    // 设置密钥
+            JwtSecretKey("change-me-to-a-random-32-byte-key").    // 设置密钥
             Timeout(3600).                                     // 过期时间
             Build(),
     )
@@ -93,7 +93,7 @@ loginID, _ := stputil.GetLoginID(token)
 ```go
 core.NewBuilder().
     TokenStyle(core.TokenStyleJWT).           // 启用 JWT
-    JwtSecretKey("your-secret-key").         // 密钥（必需）
+    JwtSecretKey("change-me-to-a-random-32-byte-key").         // 密钥（必需）
     Timeout(3600).                            // Token 过期时间（秒）
     IsPrintBanner(true).                      // 显示启动 Banner
     Build()
@@ -174,7 +174,7 @@ func main() {
         core.NewBuilder().
             Storage(memory.NewStorage()).
             TokenStyle(core.TokenStyleJWT).
-            JwtSecretKey("your-256-bit-secret").
+            JwtSecretKey("change-me-to-a-random-32-byte-key").
             Timeout(3600).
             Build(),
     )

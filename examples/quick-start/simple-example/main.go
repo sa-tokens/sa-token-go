@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/sa-tokens/sa-token-go/core"
@@ -11,14 +13,16 @@ import (
 
 func init() {
 	// 超简洁初始化（一行搞定！）
-	stputil.SetManager(
-		core.NewBuilder().
-			Storage(memory.NewStorage()).
-			TokenName("Authorization").
-			Timeout(86400). // 24小时
-			TokenStyle(core.TokenStyleRandom64).
-			Build(),
-	)
+	mgr, err := core.NewBuilder().
+		Storage(memory.NewStorage()).
+		TokenName("Authorization").
+		Timeout(86400). // 24小时
+		TokenStyle(core.TokenStyleRandom64).
+		Build()
+	if err != nil {
+		log.Fatalf("build manager: %v", err)
+	}
+	stputil.SetManager(mgr)
 }
 
 func main() {
@@ -65,8 +69,8 @@ func main() {
 	// 6. Session管理
 	fmt.Println("6. Session管理")
 	sess, _ := stputil.GetSession(1000)
-	sess.Set("nickname", "张三")
-	sess.Set("age", 25)
+	sess.Set(context.Background(), "nickname", "张三")
+	sess.Set(context.Background(), "age", 25)
 	fmt.Printf("   Session已设置: nickname=%s, age=%d\n", sess.GetString("nickname"), sess.GetInt("age"))
 
 	// 7. 账号封禁

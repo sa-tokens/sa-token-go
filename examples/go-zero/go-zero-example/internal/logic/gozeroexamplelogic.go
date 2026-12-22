@@ -7,7 +7,7 @@ import (
 
 	"github.com/sa-tokens/sa-token-go/examples/go-zero/go-zero-example/internal/svc"
 	"github.com/sa-tokens/sa-token-go/examples/go-zero/go-zero-example/internal/types"
-	sazero "github.com/sa-tokens/sa-token-go/integrations/go-zero"
+	"github.com/sa-tokens/sa-token-go/stputil"
 )
 
 type AuthLogic struct {
@@ -29,7 +29,7 @@ func (l *AuthLogic) Login(req *types.LoginRequest) (*types.LoginResponse, error)
 	if device == "" {
 		device = "default"
 	}
-	token, err := sazero.Login(req.Username, device)
+	token, err := stputil.Login(req.Username, device)
 	if err != nil {
 		return nil, err
 	}

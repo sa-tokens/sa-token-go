@@ -6,25 +6,32 @@ import (
 	"github.com/sa-tokens/sa-token-go/examples/multi-certification/authkit"
 	"github.com/sa-tokens/sa-token-go/storage/memory"
 	"github.com/sa-tokens/sa-token-go/stputil"
+	"log"
 )
 
 func main() {
 	// 注意 多认证体现需要将不同的manager的KeyPrefix设置为不同的值
 	storage := memory.NewStorage()
-	userManager := core.NewBuilder().
+	userManager, err := core.NewBuilder().
 		Storage(storage).
 		Timeout(6600).
 		IsPrintBanner(false).
 		KeyPrefix("user"). // 要唯一
 		Build()
+	if err != nil {
+		log.Fatalf("build manager: %v", err)
+	}
 
-	adminManager := core.NewBuilder().
+	adminManager, err := core.NewBuilder().
 		Storage(storage).
 		Timeout(3600).
 		IsPrintBanner(false).
 		KeyPrefix("admin"). // 要唯一
 		TokenStyle(core.TokenStyleTik).
 		Build()
+	if err != nil {
+		log.Fatalf("build manager: %v", err)
+	}
 
 	authkit.ADMIN = stputil.NewStpLogic(adminManager)
 	authkit.USER = stputil.NewStpLogic(userManager)

@@ -34,14 +34,6 @@ github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2 h1:Jamvg5psRI
 github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/rogpeppe/go-internal v1.14.1 h1:UQB4HGPB6osV0SQTLymcB4TgvyWu6ZyliaW0tI/otEQ=
 github.com/rogpeppe/go-internal v1.14.1/go.mod h1:MaRKkUm5W0goXpeCfT7UZI6fk/L7L7so1lCWt35ZSgc=
-github.com/sa-tokens/sa-token-go/core v0.2.4 h1:CJQNpyDLhqEMwWoBhsgl6d6aDXt5rIbp6gl57+Gfdps=
-github.com/sa-tokens/sa-token-go/core v0.2.4/go.mod h1:H0PpyDf6d8Wae/35mTCJZ7gzEPgs1jJ1IyGDhoBM3eI=
-github.com/sa-tokens/sa-token-go/integrations/kratos v0.2.4 h1:gZvdXxVxo5rIPJizbg+QBYVhGKKMVBSkQtv6qJA3/kg=
-github.com/sa-tokens/sa-token-go/integrations/kratos v0.2.4/go.mod h1:OV3YqUAEMqqYoUduytX5+cH+SAHD2MLgA+3e5QvaGWU=
-github.com/sa-tokens/sa-token-go/storage/memory v0.2.4 h1:xM7Kr7y672VFXLmF8OHpV6CPr4fylpeOPibUXmKQB+k=
-github.com/sa-tokens/sa-token-go/storage/memory v0.2.4/go.mod h1:n+iaMwUlxmiagBVJEd+Jsr3/GBO1ICbaxwe7hhUwzA4=
-github.com/sa-tokens/sa-token-go/stputil v0.2.4 h1:A8+HrgoOmzjS3RRtfTJSwz8t2YMAuSaPClm2r/rLa24=
-github.com/sa-tokens/sa-token-go/stputil v0.2.4/go.mod h1:EZleeqYC14JMjJ2GDbaTRZtsoz4NIqjmtpi9Rmhztes=
 github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu7U=
 github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
 go.opentelemetry.io/auto/sdk v1.2.1 h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ64=

@@ -65,7 +65,7 @@ func UserInfo(ctx context.Context, c *app.RequestContext) {
 	// 优先拦截器归一化结果；否则走 ReadTokenFromRequest 同源逻辑（含 CutTokenPrefix）
 	token := sahertz.GetTokenFromCtx(c)
 	if token == "" {
-		saCtx := core.NewContext(sahertz.NewHertzContext(c), stputil.GetManager())
+		saCtx := core.NewContext(sahertz.NewHertzContext(ctx, c), stputil.GetManager())
 		token = saCtx.GetTokenValue()
 	}
 	loginID, err := stputil.GetLoginID(token)
@@ -110,7 +110,7 @@ func Sensitive(ctx context.Context, c *app.RequestContext) {
 	resp := new(user.SensitiveResp)
 	token := sahertz.GetTokenFromCtx(c)
 	if token == "" {
-		saCtx := core.NewContext(sahertz.NewHertzContext(c), stputil.GetManager())
+		saCtx := core.NewContext(sahertz.NewHertzContext(ctx, c), stputil.GetManager())
 		token = saCtx.GetTokenValue()
 	}
 	loginID, err := stputil.GetLoginID(token)
@@ -130,7 +130,7 @@ func Disable(ctx context.Context, c *app.RequestContext) {
 
 	token := sahertz.GetTokenFromCtx(c)
 	if token == "" {
-		saCtx := core.NewContext(sahertz.NewHertzContext(c), stputil.GetManager())
+		saCtx := core.NewContext(sahertz.NewHertzContext(ctx, c), stputil.GetManager())
 		token = saCtx.GetTokenValue()
 	}
 	loginID, err := stputil.GetLoginID(token)

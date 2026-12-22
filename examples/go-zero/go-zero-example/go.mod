@@ -3,9 +3,9 @@ module github.com/sa-tokens/sa-token-go/examples/go-zero/go-zero-example
 go 1.25.0
 
 require (
-	github.com/sa-tokens/sa-token-go/core v0.2.4
-	github.com/sa-tokens/sa-token-go/integrations/go-zero v0.2.4
-	github.com/sa-tokens/sa-token-go/storage/memory v0.2.4
+	github.com/sa-tokens/sa-token-go/core v0.3.0
+	github.com/sa-tokens/sa-token-go/integrations/go-zero v0.3.0
+	github.com/sa-tokens/sa-token-go/storage/memory v0.3.0
 	github.com/zeromicro/go-zero v1.11.0
 )
 
@@ -33,7 +33,7 @@ require (
 	github.com/prometheus/client_model v0.6.2 // indirect
 	github.com/prometheus/common v0.70.1 // indirect
 	github.com/prometheus/procfs v0.21.1 // indirect
-	github.com/sa-tokens/sa-token-go/stputil v0.2.4 // indirect
+	github.com/sa-tokens/sa-token-go/stputil v0.3.0 // indirect
 	github.com/spaolacci/murmur3 v1.1.0 // indirect
 	github.com/titanous/json5 v1.0.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect

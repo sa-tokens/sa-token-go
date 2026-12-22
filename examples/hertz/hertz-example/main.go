@@ -3,17 +3,23 @@
 package main
 
 import (
+	"log"
+
 	"github.com/cloudwego/hertz/pkg/app/server"
-	sahertz "github.com/sa-tokens/sa-token-go/integrations/hertz" // 只需这一个导入！
+	"github.com/sa-tokens/sa-token-go/core"
 	"github.com/sa-tokens/sa-token-go/storage/memory"
+	"github.com/sa-tokens/sa-token-go/stputil"
 )
 
 func main() {
-	// 初始化（所有功能都在 sahertz 包中）
-	storage := memory.NewStorage()
-	config := sahertz.DefaultConfig()              // 使用 sahertz.DefaultConfig
-	manager := sahertz.NewManager(storage, config) // 使用 sahertz.NewManager
-	sahertz.SetManager(manager)                    // 使用 sahertz.SetManager
+	// 初始化管理器 | Initialize manager
+	mgr, err := core.NewBuilder().
+		Storage(memory.NewStorage()).
+		Build()
+	if err != nil {
+		log.Fatalf("build manager: %v", err)
+	}
+	stputil.SetManager(mgr)
 
 	h := server.Default()
 

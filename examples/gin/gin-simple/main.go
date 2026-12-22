@@ -7,23 +7,21 @@ import (
 	"github.com/sa-tokens/sa-token-go/core"
 	sagin "github.com/sa-tokens/sa-token-go/integrations/gin"
 	"github.com/sa-tokens/sa-token-go/storage/memory"
+	"github.com/sa-tokens/sa-token-go/stputil"
 )
 
 func main() {
-	// 初始化存储 | Initialize storage
-	storage := memory.NewStorage()
-
-	// 创建配置 (只需要 sagin 包!) | Create config (only need sagin package!)
-	config := sagin.DefaultConfig()
-	config.TokenName = "token"
-	config.Timeout = 7200
-	config.IsPrintBanner = true
-
-	// 创建管理器 | Create manager
-	manager := sagin.NewManager(storage, config)
-
-	// 设置全局管理器 | Set global manager
-	sagin.SetManager(manager)
+	// 初始化管理器 | Initialize manager
+	manager, err := core.NewBuilder().
+		Storage(memory.NewStorage()).
+		TokenName("token").
+		Timeout(7200).
+		IsPrintBanner(true).
+		Build()
+	if err != nil {
+		log.Fatalf("build manager: %v", err)
+	}
+	stputil.SetManager(manager)
 
 	// 创建 Gin 插件 | Create Gin plugin
 	plugin := sagin.NewPlugin(manager)
@@ -39,8 +37,8 @@ func main() {
 			return
 		}
 
-		// 使用 sagin 包的全局函数登录 | Use sagin package global function to login
-		token, err := sagin.Login(userID)
+		// 使用 stputil 全局函数登录 | Login via stputil global function
+		token, err := stputil.Login(userID)
 		if err != nil {
 			c.JSON(500, gin.H{"error": err.Error()})
 			return
@@ -65,8 +63,8 @@ func main() {
 			return
 		}
 
-		// 使用 sagin 包的全局函数登出 | Use sagin package global function to logout
-		if err := sagin.LogoutByToken(token); err != nil {
+		// 使用 stputil 全局函数登出 | Logout via stputil global function
+		if err := stputil.LogoutByToken(token); err != nil {
 			c.JSON(500, gin.H{"error": err.Error()})
 			return
 		}
@@ -86,15 +84,15 @@ func main() {
 			return
 		}
 
-		// 使用 sagin 包的全局函数检查登录 | Use sagin package global function to check login
-		isLogin := sagin.IsLogin(token)
+		// 检查登录状态 | Check login status
+		isLogin := stputil.IsLogin(token)
 		if !isLogin {
 			c.JSON(401, gin.H{"error": "未登录"})
 			return
 		}
 
 		// 获取登录ID | Get login ID
-		loginID, _ := sagin.GetLoginID(token)
+		loginID, _ := stputil.GetLoginID(token)
 
 		c.JSON(200, gin.H{
 			"message":  "已登录",
@@ -111,7 +109,7 @@ func main() {
 		protected.GET("/user", func(c *gin.Context) {
 			// 从 TokenInterceptor 读取解析后的 token，避免业务自行拼接读取逻辑
 			token := sagin.GetTokenFromCtx(c)
-			loginID, _ := sagin.GetLoginID(token)
+			loginID, _ := stputil.GetLoginID(token)
 
 			c.JSON(200, gin.H{
 				"user_id": loginID,
@@ -123,8 +121,8 @@ func main() {
 		protected.POST("/kickout/:user_id", func(c *gin.Context) {
 			userID := c.Param("user_id")
 
-			// 使用 sagin 包的全局函数踢人 | Use sagin package global function to kickout
-			if err := sagin.Kickout(userID); err != nil {
+			// 踢用户下线 | Kickout user
+			if err := stputil.Kickout(userID); err != nil {
 				c.JSON(500, gin.H{"error": err.Error()})
 				return
 			}

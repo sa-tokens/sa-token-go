@@ -6,6 +6,7 @@ import (
 	"github.com/go-kratos/kratos/v2"
 	"github.com/go-kratos/kratos/v2/transport/http"
 	v1 "github.com/sa-tokens/sa-token-go/examples/kratos/kratos-example/api/helloworld/v1"
+	"github.com/sa-tokens/sa-token-go/core"
 	sakratos "github.com/sa-tokens/sa-token-go/integrations/kratos"
 	"github.com/sa-tokens/sa-token-go/storage/memory"
 	"github.com/sa-tokens/sa-token-go/stputil"
@@ -35,11 +36,14 @@ func (s server) Login(ctx context.Context, request *v1.LoginRequest) (*v1.LoginR
 }
 
 func main() {
-	// 初始化存储
-	storage := memory.NewStorage()
-	config := sakratos.DefaultConfig()
-	manager := sakratos.NewManager(storage, config)
-	// 创建 sa-token 中间件
+	// 初始化管理器 | Initialize manager
+	manager, err := core.NewBuilder().
+		Storage(memory.NewStorage()).
+		Build()
+	if err != nil {
+		panic(err)
+	}
+	// 创建 sa-token 中间件 | Create sa-token plugin
 	saPlugin := sakratos.NewPlugin(manager)
 	stputil.SetManager(manager)
 
