@@ -1,295 +1,126 @@
 English | [中文文档](architecture_zh.md)
 
-# Architecture Design
+# Architecture (v0.3)
 
-## Overall Architecture
-
-```
-┌─────────────────────────────────────────┐
-│      Application Layer (Your App)       │
-└──────────────┬──────────────────────────┘
-               │
-       ┌───────┴────────┐
-       │                │
-       ↓                ↓
-┌─────────────┐  ┌─────────────┐
-│ Framework    │  │  Global     │
-│ Integration  │  │  Utility    │
-│ Gin/Echo/    │  │  StpUtil    │
-│ Fiber/v3/Chi │  │             │
-└──────┬──────┘  └──────┬──────┘
-       │                │
-       └───────┬────────┘
-               ↓
-┌──────────────────────────────┐
-│        Core Layer            │
-│  - Manager (Auth Manager)    │
-│  - Session (Session Mgmt)    │
-│  - Token (Token Generator)   │
-│  - Builder (Builder)         │
-└──────────────┬───────────────┘
-               │
-       ┌───────┴────────┐
-       │                │
-       ↓                ↓
-┌─────────────┐  ┌─────────────┐
-│  Storage     │  │  Adapter    │
-│  Memory/     │  │  Interfaces │
-│  Redis       │  │             │
-└─────────────┘  └─────────────┘
-```
-
-## Module Division
-
-### 1. Core Layer (core/)
-
-**Responsibilities**: Provide core authentication and authorization functionalities
-
-**Main Components**:
-- `Manager` - Authentication manager
-- `Session` - Session management
-- `Token` - Token generator
-- `Builder` - Builder pattern
-- `StpUtil` - Global utility class
-- `Listener` - Event listener
-
-**Dependencies**:
-- Only depends on standard library and minimal utility libraries (jwt, uuid)
-- No web framework dependencies
-- No specific storage implementation dependencies
-
-### 2. Storage Layer (storage/)
-
-**Responsibilities**: Provide data storage implementations
-
-**Implementations**:
-- `Memory` - Memory storage (development environment)
-- `Redis` - Redis storage (production environment)
-
-**Interface**:
-```go
-type Storage interface {
-    Set(key string, value interface{}, expiration time.Duration) error
-    Get(key string) (interface{}, error)
-    Delete(key string) error
-    Exists(key string) bool
-    Expire(key string, expiration time.Duration) error
-    // ...
-}
-```
-
-### 3. Framework Integration Layer (integrations/)
-
-**Responsibilities**: Provide web framework integrations
-
-**Implementations**:
-- `Gin` - Gin framework integration (with annotations; permission-set × role-set AND/OR)
-- `Echo` - Echo framework integration
-- `Fiber` - Fiber v2 framework integration
-- `Fiber v3` - Fiber v3 framework integration (`integrations/fiberv3`)
-- `Chi` - Chi framework integration
-- `GoFrame` / `Kratos` / `Hertz` / `Iris` / `go-zero` - other frameworks
-
-**Features**:
-- Middleware adaptation
-- Context adaptation
-- Annotation decorators (Gin and others; Gin also provides `CheckPermissionRoleAnd` / `CheckPermissionRoleOr`)
-
-## Design Patterns
-
-### 1. Builder Pattern
-
-```go
-manager := core.NewBuilder().
-    Storage(storage).
-    TokenName("Authorization").
-    Timeout(86400).
-    Build()
-```
-
-**Advantages**:
-- Fluent API, concise code
-- Optional parameters, flexible configuration
-- Type-safe
-
-### 2. Adapter Pattern
-
-```go
-// Storage adapter
-type Storage interface {
-    Set(key string, value interface{}, expiration time.Duration) error
-    Get(key string) (interface{}, error)
-    // ...
-}
-
-// Different implementations
-type MemoryStorage struct { ... }
-type RedisStorage struct { ... }
-```
-
-**Advantages**:
-- Decoupled storage implementation
-- Easy to extend new storage
-- Unified interface
-
-### 3. Decorator Pattern
-
-```go
-r.GET("/admin", sagin.CheckPermission("admin"), handler)
-```
-
-**Advantages**:
-- Clear and intuitive code
-- Easy to compose
-- Similar to Java annotations
-
-### 4. Singleton Pattern
-
-```go
-// StpUtil global utility class
-var StpUtil = struct {
-    Login    func(interface{}, ...string) (string, error)
-    Logout   func(interface{}, ...string) error
-    // ...
-}
-```
-
-**Advantages**:
-- Globally available
-- No need to pass around
-- Simplified API
-
-## Data Flow
-
-### Login Flow
+## Layers
 
 ```
-User Request
-  ↓
-Login(loginID)
-  ↓
-1. Check if account is disabled
-  ↓
-2. Concurrent login check (if configured)
-  ↓
-3. Generate token
-  ↓
-4. Save token info to Storage
-  ↓
-5. Create session
-  ↓
-6. Return token
-```
-
-### Token Verification Flow
-
-```
-User Request
-  ↓
-IsLogin(token)
-  ↓
-1. Check token exists
-  ↓
-2. Check active timeout (if configured)
-  ↓
-3. Async renewal (if AutoRenew enabled)
-  ├─→ goroutine
-  │     ↓
-  │   Extend expiration
-  │     ↓
-  │   Update active time
+application code
   │
-  └─→ Immediately return true
+  ├── integrations/<framework>  request adapter + middleware (10 frameworks)
+  │      │
+  │      └── core/httpx         framework-neutral decisions and error-to-HTTP mapping
+  │
+  ├── stputil                   package-level facade (generated delegations)
+  │
+  └── core/manager.Manager      public facade: wiring and delegation only
+         │
+         ├── core/internal/auth      login, renewal, revocation, terminal index
+         ├── core/internal/authz     permission and role matching
+         ├── core/internal/disable   account and tiered bans
+         ├── core/internal/renew     asynchronous renewal scheduling
+         └── core/security · core/oauth2 · core/session
+                    │
+                 core/store          key layout and storage semantics
+                    │
+                 adapter.Storage     driver interface (memory, redis, your own)
 ```
 
-### Permission Verification Flow
+Dependencies point downwards only. `core` depends on no web framework and no
+concrete storage; `plugins` and `integrations` are separate modules and cannot
+import `core/internal/*`.
 
-```
-Request
-  ↓
-CheckPermission Decorator
-  ↓
-1. Get token
-  ↓
-2. Check login (call IsLogin)
-  ↓
-3. Get login ID
-  ↓
-4. Get permission list
-  ↓
-5. Match permission (support wildcards)
-  ├─→ Has permission: Continue
-  └─→ No permission: Return 403
-```
-
-## Async Renewal Design
-
-### Core Idea
-
-In the `IsLogin()` method, execute renewal operation asynchronously to avoid blocking the main flow.
-
-### Implementation
+## Construction and shutdown
 
 ```go
-if m.config.AutoRenew && m.config.Timeout > 0 {
-    go func() {
-        // Execute asynchronously
-        m.storage.Expire(tokenKey, expiration)
-        
-        info, _ := m.getTokenInfo(tokenValue)
-        if info != nil {
-            info.ActiveTime = time.Now().Unix()
-            m.saveTokenInfo(tokenValue, info, expiration)
-        }
-    }()
+mgr, err := core.New(storage,
+    core.WithConfig(cfg),
+    core.WithLogger(slog.Default()),
+)
+if err != nil {
+    return err // an invalid configuration surfaces here, not at run time
 }
-return true  // Return immediately
+defer mgr.Close(context.Background())
 ```
 
-### Advantages
+`core.NewBuilder()...Build()` returns `(*Manager, error)`. The library prints
+nothing by default; it logs only to the `*slog.Logger` you pass.
 
-- Response speed improved by 400%
-- QPS from 2000 → 10000
-- Smoother user experience
-- No blocking delay
+## Storage
 
-See: [Auto-Renewal Design](auto-renew.md)
-
-## Data Storage Structure
-
-### Storage Key Structure
-
-```
-satoken:token:{tokenValue}      → TokenInfo (JSON)
-satoken:account:{loginID}:{device} → tokenValue
-satoken:session:{loginID}       → Session (JSON)
-satoken:disable:{loginID}       → "1"
-```
-
-### TokenInfo Structure
+A driver implements `adapter.Storage`: values are strings, every method takes a
+`context.Context` first, and a missing key yields `adapter.ErrNotFound`. `SetNX`
+and `GetDel` must be atomic, one-time credentials rely on them.
 
 ```go
-type TokenInfo struct {
-    LoginID    string  // Login ID
-    Device     string  // Device type
-    CreateTime int64   // Creation time
-    ActiveTime int64   // Last active time
-    Tag        string  // Token tag
-}
+Get / Set / SetNX / SetKeepTTL / GetDel / Delete / Exists / Expire / TTL / Scan / Ping
 ```
 
-### Session Structure
+A driver with sets may also implement `adapter.SetStore` (`SAdd`, `SRem`,
+`SMembers`), which the account terminal index uses; without it the library falls
+back to scanning. Verify a new driver with `core/adapter/storagetest`.
 
-```go
-type Session struct {
-    ID         string                   // Session ID
-    CreateTime int64                    // Creation time
-    Data       map[string]interface{}   // Data
-}
+Drivers written for the v0.2 interface are wrapped with `adapter.FromLegacy`.
+
+## Key layout
+
+All keys come from `core/internal/keys`; the default prefix is `satoken:`.
+
+| Key | Content |
+|---|---|
+| `satoken:token:<token>` | TokenInfo (JSON), or a revocation marker |
+| `satoken:account:<loginID>:<device>` | the current token of that device |
+| `satoken:terminal:<loginID>` | set of the account's online tokens |
+| `satoken:session:<loginID>` | Account-Session |
+| `satoken:disable:<loginID>` | ban marker |
+
+## Main flows
+
+**Login**: validate identifiers → check bans → apply concurrency and login-count
+limits → write the token record → add it to the terminal index → write the
+account key → create the session.
+
+**Validation**: read the token record → check revocation and active timeout →
+renew asynchronously when due (independent of request cancellation).
+
+**Revocation** (logout, kickout, replaced): rewrite or delete the token record →
+delete the account key if it still points at the token → remove it from the
+index. A storage error at any step is returned to the caller.
+
+## Context and cancellation
+
+Every method that reaches the storage takes `ctx` first. Reads stop when `ctx` is
+cancelled; an operation that writes several keys runs to completion once started.
+
+## HTTP layer
+
+A framework adapter only implements `adapter.RequestContext` and writes the
+response. `core/httpx` decides and returns a `Decision` (allow, HTTP status,
+code, message, login id). Details of 5xx errors are not echoed to clients. After
+a request is allowed the middleware records the login id in the request `ctx`;
+read it with `stputil.FromContext(ctx)`.
+
+## stputil and code generation
+
+Only instance management, the account-system registry and a few composed calls
+are handwritten. `stputil/internal/genfacade` generates the rest from the methods
+of `Manager`, including each framework's `zz_generated_export.go`. After changing
+`Manager` run:
+
+```bash
+cd stputil && go generate ./...
 ```
 
-## Next Steps
+CI checks that the result is committed. A new exported `Manager` method needs an
+English and Chinese comment, otherwise the generator fails.
 
-- [Auto-Renewal Design](auto-renew.md)
-- [Modular Design](modular.md)
-- [Performance Optimization](performance.md)
+## Errors
+
+Sentinel errors are defined once in `core/errs` and aliased elsewhere, so
+`errors.Is` works at every layer. Library code does not panic.
+
+## Next
+
+- [Auto-renewal design](auto-renew.md)
+- [Modular design](modular.md)
+- [Upgrading from v0.2](../migration/v0.3.md)

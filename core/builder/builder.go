@@ -1,75 +1,30 @@
 package builder
 
 import (
+	"errors"
 	"fmt"
-	"github.com/sa-tokens/sa-token-go/core/pool"
+	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/sa-tokens/sa-token-go/core/adapter"
 	"github.com/sa-tokens/sa-token-go/core/banner"
 	"github.com/sa-tokens/sa-token-go/core/config"
+	"github.com/sa-tokens/sa-token-go/core/errs"
 	"github.com/sa-tokens/sa-token-go/core/manager"
+	"github.com/sa-tokens/sa-token-go/core/pool"
 )
 
 // Builder Sa-Token builder for fluent configuration | Sa-Token构建器，用于流式配置
 type Builder struct {
-	storage                adapter.Storage
-	tokenName              string
-	timeout                int64
-	maxRefresh             int64
-	renewInterval          int64
-	activeTimeout          int64
-	isConcurrent           bool
-	isShare                bool
-	maxLoginCount          int
-	tokenStyle             config.TokenStyle
-	autoRenew              bool
-	jwtSecretKey           string
-	isLog                  bool
-	isPrintBanner          bool
-	isReadBody             bool
-	isReadHeader           bool
-	isReadCookie           bool
-	dataRefreshPeriod      int64
-	tokenSessionCheckLogin bool
-	keyPrefix              string
-	cookieConfig           *config.CookieConfig
-	renewPoolConfig        *pool.RenewPoolConfig
-	rememberMeTimeout      int64
+	storage adapter.Storage
+	config  *config.Config // Every setter writes here | 所有设置方法都写到这里
+	options []manager.Option
 }
 
 // NewBuilder creates a new builder with default configuration | 创建新的构建器（使用默认配置）
 func NewBuilder() *Builder {
-	return &Builder{
-		tokenName:              config.DefaultTokenName,
-		timeout:                config.DefaultTimeout,
-		maxRefresh:             config.DefaultTimeout / 2,
-		renewInterval:          config.NoLimit,
-		activeTimeout:          config.NoLimit,
-		isConcurrent:           true,
-		isShare:                true,
-		maxLoginCount:          config.DefaultMaxLoginCount,
-		tokenStyle:             config.TokenStyleUUID,
-		autoRenew:              true,
-		isLog:                  false,
-		isPrintBanner:          true,
-		isReadBody:             false,
-		isReadHeader:           true,
-		isReadCookie:           false,
-		dataRefreshPeriod:      config.NoLimit,
-		tokenSessionCheckLogin: true,
-		keyPrefix:              "satoken:",
-		rememberMeTimeout:      604800, // 7 days | 7天
-		cookieConfig: &config.CookieConfig{
-			Domain:   "",
-			Path:     config.DefaultCookiePath,
-			Secure:   false,
-			HttpOnly: true,
-			SameSite: config.SameSiteLax,
-			MaxAge:   0,
-		},
-	}
+	return &Builder{config: config.DefaultConfig()}
 }
 
 // Storage sets storage adapter | 设置存储适配器
@@ -80,349 +35,366 @@ func (b *Builder) Storage(storage adapter.Storage) *Builder {
 
 // TokenName sets token name | 设置Token名称
 func (b *Builder) TokenName(name string) *Builder {
-	b.tokenName = name
+	b.config.TokenName = name
 	return b
 }
 
 // Timeout sets timeout in seconds | 设置超时时间（秒）
 func (b *Builder) Timeout(seconds int64) *Builder {
-	b.timeout = seconds
+	b.config.Timeout = seconds
 	return b
 }
 
 // TimeoutDuration sets timeout with duration | 设置超时时间（时间段）
 func (b *Builder) TimeoutDuration(d time.Duration) *Builder {
-	b.timeout = int64(d.Seconds())
+	b.config.Timeout = int64(d.Seconds())
 	return b
 }
 
 // MaxRefresh sets threshold for async token renewal | 设置Token自动续期触发阈值
 func (b *Builder) MaxRefresh(seconds int64) *Builder {
-	b.maxRefresh = seconds
+	b.config.MaxRefresh = seconds
 	return b
 }
 
 // RenewInterval sets minimum interval between token renewals | 设置Token最小续期间隔
 func (b *Builder) RenewInterval(seconds int64) *Builder {
-	b.renewInterval = seconds
+	b.config.RenewInterval = seconds
 	return b
 }
 
 // ActiveTimeout sets active timeout in seconds | 设置活跃超时（秒）
 func (b *Builder) ActiveTimeout(seconds int64) *Builder {
-	b.activeTimeout = seconds
+	b.config.ActiveTimeout = seconds
 	return b
 }
 
 // IsConcurrent sets whether to allow concurrent login | 设置是否允许并发登录
 func (b *Builder) IsConcurrent(concurrent bool) *Builder {
-	b.isConcurrent = concurrent
+	b.config.IsConcurrent = concurrent
 	return b
 }
 
 // IsShare sets whether to share token | 设置是否共享Token
 func (b *Builder) IsShare(share bool) *Builder {
-	b.isShare = share
+	b.config.IsShare = share
 	return b
 }
 
 // MaxLoginCount sets maximum login count | 设置最大登录数量
 func (b *Builder) MaxLoginCount(count int) *Builder {
-	b.maxLoginCount = count
+	b.config.MaxLoginCount = count
 	return b
 }
 
 // TokenStyle sets token generation style | 设置Token风格
 func (b *Builder) TokenStyle(style config.TokenStyle) *Builder {
-	b.tokenStyle = style
+	b.config.TokenStyle = style
 	return b
 }
 
 // AutoRenew sets whether to auto-renew token | 设置是否自动续期
 func (b *Builder) AutoRenew(autoRenew bool) *Builder {
-	b.autoRenew = autoRenew
+	b.config.AutoRenew = autoRenew
 	return b
 }
 
 // JwtSecretKey sets JWT secret key | 设置JWT密钥
 func (b *Builder) JwtSecretKey(key string) *Builder {
-	b.jwtSecretKey = key
+	b.config.JwtSecretKey = key
 	return b
 }
 
 // IsLog sets whether to enable logging | 设置是否输出日志
 func (b *Builder) IsLog(isLog bool) *Builder {
-	b.isLog = isLog
+	b.config.IsLog = isLog
 	return b
 }
 
 // IsPrintBanner sets whether to print startup banner | 设置是否打印启动Banner
 func (b *Builder) IsPrintBanner(isPrint bool) *Builder {
-	b.isPrintBanner = isPrint
+	b.config.IsPrintBanner = isPrint
 	return b
 }
 
-// IsReadBody sets whether to read token from request body | 设置是否从请求体读取Token
-func (b *Builder) IsReadBody(isRead bool) *Builder {
-	b.isReadBody = isRead
+// IsReadQuery sets whether to read token from the URL query | 设置是否从 URL 查询参数读取Token
+func (b *Builder) IsReadQuery(isRead bool) *Builder {
+	b.config.IsReadQuery = isRead
 	return b
 }
 
 // IsReadHeader sets whether to read token from header | 设置是否从Header读取Token
 func (b *Builder) IsReadHeader(isRead bool) *Builder {
-	b.isReadHeader = isRead
+	b.config.IsReadHeader = isRead
 	return b
 }
 
 // IsReadCookie sets whether to read token from cookie | 设置是否从Cookie读取Token
 func (b *Builder) IsReadCookie(isRead bool) *Builder {
-	b.isReadCookie = isRead
+	b.config.IsReadCookie = isRead
 	return b
 }
 
 // DataRefreshPeriod sets data refresh period | 设置数据刷新周期
 func (b *Builder) DataRefreshPeriod(seconds int64) *Builder {
-	b.dataRefreshPeriod = seconds
+	b.config.DataRefreshPeriod = seconds
 	return b
 }
 
 // TokenSessionCheckLogin sets whether to check token session on login | 设置登录时是否检查Token会话
 func (b *Builder) TokenSessionCheckLogin(check bool) *Builder {
-	b.tokenSessionCheckLogin = check
+	b.config.TokenSessionCheckLogin = check
 	return b
 }
 
 // CookieDomain sets cookie domain | 设置Cookie域名
 func (b *Builder) CookieDomain(domain string) *Builder {
-	if b.cookieConfig == nil {
-		b.cookieConfig = &config.CookieConfig{}
+	if b.config.CookieConfig == nil {
+		b.config.CookieConfig = &config.CookieConfig{}
 	}
-	b.cookieConfig.Domain = domain
+	b.config.CookieConfig.Domain = domain
 	return b
 }
 
 // CookiePath sets cookie path | 设置Cookie路径
 func (b *Builder) CookiePath(path string) *Builder {
-	if b.cookieConfig == nil {
-		b.cookieConfig = &config.CookieConfig{}
+	if b.config.CookieConfig == nil {
+		b.config.CookieConfig = &config.CookieConfig{}
 	}
-	b.cookieConfig.Path = path
+	b.config.CookieConfig.Path = path
 	return b
 }
 
 // CookieSecure sets cookie secure flag | 设置Cookie的Secure标志
 func (b *Builder) CookieSecure(secure bool) *Builder {
-	if b.cookieConfig == nil {
-		b.cookieConfig = &config.CookieConfig{}
+	if b.config.CookieConfig == nil {
+		b.config.CookieConfig = &config.CookieConfig{}
 	}
-	b.cookieConfig.Secure = secure
+	b.config.CookieConfig.Secure = secure
 	return b
 }
 
 // CookieHttpOnly sets cookie httpOnly flag | 设置Cookie的HttpOnly标志
 func (b *Builder) CookieHttpOnly(httpOnly bool) *Builder {
-	if b.cookieConfig == nil {
-		b.cookieConfig = &config.CookieConfig{}
+	if b.config.CookieConfig == nil {
+		b.config.CookieConfig = &config.CookieConfig{}
 	}
-	b.cookieConfig.HttpOnly = httpOnly
+	b.config.CookieConfig.HttpOnly = httpOnly
 	return b
 }
 
 // CookieSameSite sets cookie sameSite attribute | 设置Cookie的SameSite属性
 func (b *Builder) CookieSameSite(sameSite config.SameSiteMode) *Builder {
-	if b.cookieConfig == nil {
-		b.cookieConfig = &config.CookieConfig{}
+	if b.config.CookieConfig == nil {
+		b.config.CookieConfig = &config.CookieConfig{}
 	}
-	b.cookieConfig.SameSite = sameSite
+	b.config.CookieConfig.SameSite = sameSite
 	return b
 }
 
 // CookieMaxAge sets cookie max age | 设置Cookie的最大年龄
 func (b *Builder) CookieMaxAge(maxAge int) *Builder {
-	if b.cookieConfig == nil {
-		b.cookieConfig = &config.CookieConfig{}
+	if b.config.CookieConfig == nil {
+		b.config.CookieConfig = &config.CookieConfig{}
 	}
-	b.cookieConfig.MaxAge = maxAge
+	b.config.CookieConfig.MaxAge = maxAge
 	return b
 }
 
 // CookieConfig sets complete cookie configuration | 设置完整的Cookie配置
 func (b *Builder) CookieConfig(cfg *config.CookieConfig) *Builder {
-	b.cookieConfig = cfg
+	b.config.CookieConfig = cfg
 	return b
 }
 
 // RenewPoolConfig sets the token renewal pool configuration | 设置Token续期池配置
 func (b *Builder) RenewPoolConfig(cfg *pool.RenewPoolConfig) *Builder {
-	b.renewPoolConfig = cfg
+	b.config.RenewPoolConfig = cfg
+	return b
+}
+
+// RefreshTokenTimeout sets the refresh-token lifetime in seconds | 设置刷新令牌有效期（秒）
+func (b *Builder) RefreshTokenTimeout(seconds int64) *Builder {
+	b.config.RefreshTokenTimeout = seconds
+	return b
+}
+
+// RefreshAccessTimeout sets the lifetime in seconds of access tokens of
+// refresh-token sign-ins.
+// RefreshAccessTimeout 设置刷新令牌登录所用访问令牌的有效期（秒）。
+func (b *Builder) RefreshAccessTimeout(seconds int64) *Builder {
+	b.config.RefreshAccessTimeout = seconds
+	return b
+}
+
+// RefreshReuseGrace sets the reuse grace of a spent refresh token in seconds, 0
+// for none.
+// RefreshReuseGrace 设置已用刷新令牌的宽限秒数，0 表示不设。
+func (b *Builder) RefreshReuseGrace(seconds int64) *Builder {
+	b.config.RefreshReuseGrace = seconds
 	return b
 }
 
 // RememberMeTimeout sets the remember-me token timeout in seconds | 设置记住我模式Token超时时间（秒）
 func (b *Builder) RememberMeTimeout(seconds int64) *Builder {
-	b.rememberMeTimeout = seconds
+	b.config.RememberMeTimeout = seconds
 	return b
 }
 
 // KeyPrefix sets storage key prefix | 设置存储键前缀
 // Automatically adds ":" suffix if not present (except for empty string) | 自动添加 ":" 后缀（空字符串除外）
 // Examples: "satoken" -> "satoken:", "myapp" -> "myapp:", "" -> ""
-// Use empty string "" to omit key namespace prefix | 空字符串表示 Redis 键不加约定前缀
+// An empty string selects the default prefix "satoken:" | 空字符串表示使用默认前缀 "satoken:"
 func (b *Builder) KeyPrefix(prefix string) *Builder {
 	// 如果前缀不为空且不以 : 结尾，自动添加 :
 	if prefix != "" && !strings.HasSuffix(prefix, ":") {
-		b.keyPrefix = prefix + ":"
+		b.config.KeyPrefix = prefix + ":"
 	} else {
-		b.keyPrefix = prefix
+		b.config.KeyPrefix = prefix
 	}
 	return b
 }
 
 // NeverExpire sets token to never expire | 设置Token永不过期
 func (b *Builder) NeverExpire() *Builder {
-	b.timeout = config.NoLimit
+	b.config.Timeout = config.NoLimit
 	return b
 }
 
 // NoActiveTimeout disables active timeout | 禁用活跃超时
 func (b *Builder) NoActiveTimeout() *Builder {
-	b.activeTimeout = config.NoLimit
+	b.config.ActiveTimeout = config.NoLimit
 	return b
 }
 
 // UnlimitedLogin allows unlimited concurrent logins | 允许无限并发登录
 func (b *Builder) UnlimitedLogin() *Builder {
-	b.maxLoginCount = config.NoLimit
+	b.config.MaxLoginCount = config.NoLimit
 	return b
+}
+
+// LoginType sets the realm tag of a multi-account setup | 设置多账号体系标识
+func (b *Builder) LoginType(v string) *Builder {
+	b.config.LoginType = v
+	return b
+}
+
+// RightNowCreateTokenSession sets whether to create the token session on login | 设置登录时是否立即创建 Token-Session
+func (b *Builder) RightNowCreateTokenSession(v bool) *Builder {
+	b.config.RightNowCreateTokenSession = v
+	return b
+}
+
+// IsLogoutKeepTokenSession sets whether logout keeps the token session | 设置注销后是否保留 Token-Session
+func (b *Builder) IsLogoutKeepTokenSession(v bool) *Builder {
+	b.config.IsLogoutKeepTokenSession = v
+	return b
+}
+
+// ReplacedRange sets which sessions a new login replaces | 设置新登录顶掉哪些会话
+func (b *Builder) ReplacedRange(v config.ReplacedRange) *Builder {
+	b.config.ReplacedRange = v
+	return b
+}
+
+// OverflowLogoutMode sets how an overflowing session is removed | 设置超过登录数量时的处理方式
+func (b *Builder) OverflowLogoutMode(v config.OverflowLogoutMode) *Builder {
+	b.config.OverflowLogoutMode = v
+	return b
+}
+
+// TokenPrefix sets the token prefix, such as "Bearer " | 设置Token 前缀，如 "Bearer "
+func (b *Builder) TokenPrefix(v string) *Builder {
+	b.config.TokenPrefix = v
+	return b
+}
+
+// CookieAutoFillPrefix sets whether to add the prefix to cookie tokens | 设置读取 Cookie 时是否拼接前缀
+func (b *Builder) CookieAutoFillPrefix(v bool) *Builder {
+	b.config.CookieAutoFillPrefix = v
+	return b
+}
+
+// SafeAuthDefaultService sets the default service of second-level auth | 设置二级认证默认 service
+func (b *Builder) SafeAuthDefaultService(v string) *Builder {
+	b.config.SafeAuthDefaultService = v
+	return b
+}
+
+// SameTokenTimeout sets the same-token lifetime in seconds | 设置服务间调用令牌有效期（秒）
+func (b *Builder) SameTokenTimeout(v int64) *Builder {
+	b.config.SameTokenTimeout = v
+	return b
+}
+
+// CheckSameToken sets whether same-token checking is enabled | 设置是否启用服务间调用令牌校验
+func (b *Builder) CheckSameToken(v bool) *Builder {
+	b.config.CheckSameToken = v
+	return b
+}
+
+// SsoServer sets the SSO server plugin configuration | 设置SSO 服务端子配置
+func (b *Builder) SsoServer(v *config.SsoServerPluginConfig) *Builder {
+	b.config.SsoServer = v
+	return b
+}
+
+// SsoClient sets the SSO client plugin configuration | 设置SSO 客户端子配置
+func (b *Builder) SsoClient(v *config.SsoClientPluginConfig) *Builder {
+	b.config.SsoClient = v
+	return b
+}
+
+// OAuth2Server sets the OAuth2 server plugin configuration | 设置OAuth2 服务端子配置
+func (b *Builder) OAuth2Server(v *config.OAuth2ServerPluginConfig) *Builder {
+	b.config.OAuth2Server = v
+	return b
+}
+
+// StpInterface sets the permission data source | 设置权限数据源
+func (b *Builder) StpInterface(src manager.StpInterface) *Builder {
+	b.options = append(b.options, manager.WithStpInterface(src))
+	return b
+}
+
+// Logger sets the logger; logs are discarded when unset | 设置日志器；不设置则丢弃日志
+func (b *Builder) Logger(l *slog.Logger) *Builder {
+	b.options = append(b.options, manager.WithLogger(l))
+	return b
+}
+
+// finalConfig returns the configuration Build would use, leaving b unchanged.
+// finalConfig 返回 Build 将使用的配置，不修改 b。
+func (b *Builder) finalConfig() *config.Config {
+	cfg := b.config.Clone()
+	// A customized Timeout with the default MaxRefresh renews at half of it.
+	// 只改了 Timeout 而 MaxRefresh 仍是默认值时，取 Timeout 的一半。
+	if cfg.Timeout != config.DefaultTimeout && cfg.MaxRefresh == config.DefaultTimeout/2 {
+		cfg.MaxRefresh = cfg.Timeout / 2
+	}
+	return cfg
 }
 
 // Validate validates the builder configuration | 验证构建器配置
 func (b *Builder) Validate() error {
 	if b.storage == nil {
-		return fmt.Errorf("storage is required, please call Storage() method")
+		return errors.New("storage is required, please call Storage() method")
 	}
-
-	if b.tokenName == "" {
-		return fmt.Errorf("tokenName cannot be empty")
-	}
-
-	if b.tokenStyle == config.TokenStyleJWT && b.jwtSecretKey == "" {
-		return fmt.Errorf("jwtSecretKey is required when TokenStyle is JWT")
-	}
-
-	if !b.isReadHeader && !b.isReadCookie && !b.isReadBody {
-		return fmt.Errorf("at least one of IsReadHeader, IsReadCookie, or IsReadBody must be true")
-	}
-
-	// Check MaxRefresh
-	if b.maxRefresh < config.NoLimit {
-		return fmt.Errorf("MaxRefresh must be >= -1, got: %d", b.maxRefresh)
-	}
-
-	// Adjust MaxRefresh if it exceeds Timeout | 如果 MaxRefresh 大于 Timeout，则自动调整为 Timeout/2
-	if b.timeout != config.NoLimit && b.maxRefresh > b.timeout {
-		b.maxRefresh = b.timeout / 2
-		if b.maxRefresh < 1 {
-			b.maxRefresh = 1
-		}
-	}
-
-	// Check RenewInterval
-	if b.renewInterval < config.NoLimit {
-		return fmt.Errorf("RenewInterval must be >= -1, got: %d", b.renewInterval)
-	}
-
-	// Validate RenewPoolConfig if set | 如果设置了续期池配置，进行验证
-	if b.renewPoolConfig != nil {
-		// Check MinSize and MaxSize | 检查最小和最大协程池大小
-		if b.renewPoolConfig.MinSize <= 0 {
-			return fmt.Errorf("RenewPoolConfig.MinSize must be > 0") // 最小协程池大小必须大于0
-		}
-		if b.renewPoolConfig.MaxSize < b.renewPoolConfig.MinSize {
-			return fmt.Errorf("RenewPoolConfig.MaxSize must be >= RenewPoolConfig.MinSize") // 最大协程池大小必须大于等于最小协程池大小
-		}
-
-		// Check ScaleUpRate and ScaleDownRate | 检查扩容和缩容阈值
-		if b.renewPoolConfig.ScaleUpRate <= 0 || b.renewPoolConfig.ScaleUpRate > 1 {
-			return fmt.Errorf("RenewPoolConfig.ScaleUpRate must be between 0 and 1") // 扩容阈值必须在0和1之间
-		}
-		if b.renewPoolConfig.ScaleDownRate < 0 || b.renewPoolConfig.ScaleDownRate > 1 {
-			return fmt.Errorf("RenewPoolConfig.ScaleDownRate must be between 0 and 1") // 缩容阈值必须在0和1之间
-		}
-
-		// Check CheckInterval | 检查检查间隔
-		if b.renewPoolConfig.CheckInterval <= 0 {
-			return fmt.Errorf("RenewPoolConfig.CheckInterval must be a positive duration") // 检查间隔必须是一个正值
-		}
-
-		// Check Expiry | 检查过期时间
-		if b.renewPoolConfig.Expiry <= 0 {
-			return fmt.Errorf("RenewPoolConfig.Expiry must be a positive duration") // 过期时间必须是正值
-		}
-	}
-
-	return nil
+	return b.finalConfig().Validate()
 }
 
-// TryBuild builds Manager, returning error on validation failure | 构建Manager，验证失败时返回错误
-func (b *Builder) TryBuild() (*manager.Manager, error) {
+// Build validates the configuration, prints the startup banner and returns the Manager.
+// Build 校验配置、打印启动 Banner 并返回 Manager。
+func (b *Builder) Build() (*manager.Manager, error) {
 	if err := b.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid configuration: %w", err)
+		return nil, fmt.Errorf("%w: %w", errs.ErrInvalidConfig, err)
 	}
 
-	cfg := b.buildConfig()
-
-	if b.isPrintBanner || b.isLog {
+	cfg := b.finalConfig()
+	if cfg.IsPrintBanner || cfg.IsLog {
 		banner.PrintWithConfig(cfg)
 	}
 
-	mgr := manager.NewManager(b.storage, cfg)
-	return mgr, nil
-}
-
-// Build builds Manager and prints startup banner | 构建Manager并打印启动Banner
-func (b *Builder) Build() *manager.Manager {
-	mgr, err := b.TryBuild()
-	if err != nil {
-		panic(err.Error())
-	}
-	return mgr
-}
-
-// MustBuild builds Manager and panics if validation fails | 构建Manager，验证失败时panic
-func (b *Builder) MustBuild() *manager.Manager {
-	return b.Build()
-}
-
-// buildConfig constructs Config from builder fields | 从构建器字段构造Config
-func (b *Builder) buildConfig() *config.Config {
-	// Automatically adjust MaxRefresh if user customized Timeout but didn't set MaxRefresh | 自动调整MaxRefresh逻辑
-	if b.timeout != config.DefaultTimeout && b.maxRefresh == config.DefaultTimeout/2 {
-		b.maxRefresh = b.timeout / 2
-	}
-
-	return &config.Config{
-		TokenName:              b.tokenName,
-		Timeout:                b.timeout,
-		MaxRefresh:             b.maxRefresh,
-		RenewInterval:          b.renewInterval,
-		ActiveTimeout:          b.activeTimeout,
-		IsConcurrent:           b.isConcurrent,
-		IsShare:                b.isShare,
-		MaxLoginCount:          b.maxLoginCount,
-		IsReadBody:             b.isReadBody,
-		IsReadHeader:           b.isReadHeader,
-		IsReadCookie:           b.isReadCookie,
-		TokenStyle:             b.tokenStyle,
-		DataRefreshPeriod:      b.dataRefreshPeriod,
-		TokenSessionCheckLogin: b.tokenSessionCheckLogin,
-		AutoRenew:              b.autoRenew,
-		JwtSecretKey:           b.jwtSecretKey,
-		IsLog:                  b.isLog,
-		IsPrintBanner:          b.isPrintBanner,
-		KeyPrefix:              b.keyPrefix,
-		CookieConfig:           b.cookieConfig,
-		RenewPoolConfig:        b.renewPoolConfig,
-		RememberMeTimeout:      b.rememberMeTimeout,
-	}
+	opts := append([]manager.Option{manager.WithConfig(cfg)}, b.options...)
+	return manager.New(b.storage, opts...)
 }

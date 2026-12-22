@@ -9,11 +9,12 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/common/ut"
 	"github.com/cloudwego/hertz/pkg/common/utils"
+	"github.com/stretchr/testify/assert"
+
 	"github.com/sa-tokens/sa-token-go/core/config"
 	"github.com/sa-tokens/sa-token-go/core/manager"
 	"github.com/sa-tokens/sa-token-go/storage/memory"
 	"github.com/sa-tokens/sa-token-go/stputil"
-	"github.com/stretchr/testify/assert"
 )
 
 // setupTestRouter 创建测试路由器和初始化 sa-token
@@ -41,20 +42,20 @@ func setupTestRouter() *server.Hertz {
 }
 
 // mockLogin 模拟用户登录并返回 token
-func mockLogin(loginID interface{}) string {
+func mockLogin(loginID string) string {
 	token, _ := stputil.Login(loginID)
 	return token
 }
 
 // mockLoginWithRole 模拟用户登录并设置角色
-func mockLoginWithRole(loginID interface{}, roles []string) string {
+func mockLoginWithRole(loginID string, roles []string) string {
 	token, _ := stputil.Login(loginID)
 	stputil.SetRoles(loginID, roles)
 	return token
 }
 
 // mockLoginWithPermission 模拟用户登录并设置权限
-func mockLoginWithPermission(loginID interface{}, permissions []string) string {
+func mockLoginWithPermission(loginID string, permissions []string) string {
 	token, _ := stputil.Login(loginID)
 	stputil.SetPermissions(loginID, permissions)
 	return token
@@ -450,7 +451,7 @@ func TestAnnotationValidate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := tt.annotation.Validate()
+			result := tt.annotation.Validate() == nil
 			assert.Equal(t, tt.valid, result)
 		})
 	}

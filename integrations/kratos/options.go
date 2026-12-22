@@ -2,7 +2,7 @@ package kratos
 
 import (
 	"context"
-	"net/http"
+	"github.com/sa-tokens/sa-token-go/core/httpx"
 
 	"github.com/go-kratos/kratos/v2/errors"
 	"github.com/sa-tokens/sa-token-go/core"
@@ -29,28 +29,11 @@ func defaultPluginOptions() *PluginOptions {
 	}
 }
 
-// defaultErrorHandler 默认错误处理器
-func defaultErrorHandler(ctx context.Context, err error) error {
-	var saErr *core.SaTokenError
-	var code int
-	var message string
-	var httpStatus int
-	var reason string
-	// Check if it's a SaTokenError | 检查是否为SaTokenError
-	if errors.As(err, &saErr) {
-		code = saErr.Code
-		message = saErr.Message
-		httpStatus = getHTTPStatusFromCode(code)
-		reason = getReasonFromCode(code)
-	} else {
-		// Handle standard errors | 处理标准错误
-		code = core.CodeServerError
-		message = err.Error()
-		httpStatus = http.StatusInternalServerError
-		reason = getReasonFromCode(code)
-	}
-
-	return errors.Errorf(httpStatus, reason, "%s", message)
+// defaultErrorHandler turns err into a kratos error with the matching status.
+// defaultErrorHandler 把 err 转成带对应状态码的 kratos 错误。
+func defaultErrorHandler(_ context.Context, err error) error {
+	d := httpx.Deny(err)
+	return errors.Errorf(d.Status, getReasonFromCode(d.Code), "%s", d.Message)
 }
 
 // ========== Option模式 ==========
@@ -76,24 +59,6 @@ func WithDefaultRequireLogin(require bool) Option {
 func WithErrorHandler(handler func(ctx context.Context, err error) error) Option {
 	return func(o *PluginOptions) {
 		o.ErrorHandler = handler
-	}
-}
-
-// getHTTPStatusFromCode converts Sa-Token error code to HTTP status | 将Sa-Token错误码转换为HTTP状态码
-func getHTTPStatusFromCode(code int) int {
-	switch code {
-	case core.CodeNotLogin:
-		return http.StatusUnauthorized
-	case core.CodePermissionDenied:
-		return http.StatusForbidden
-	case core.CodeBadRequest:
-		return http.StatusBadRequest
-	case core.CodeNotFound:
-		return http.StatusNotFound
-	case core.CodeServerError:
-		return http.StatusInternalServerError
-	default:
-		return http.StatusInternalServerError
 	}
 }
 

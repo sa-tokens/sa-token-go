@@ -1,15 +1,26 @@
+// Package stputil is the package-level facade of sa-token: the functions act on a
+// default Manager installed with SetManager, and Register and Type keep one per
+// account system. Without a Manager every call returns errs.ErrNotInitialized,
+// or the zero value when it returns no error.
+//
+// Package stputil 是 sa-token 的包级门面：函数作用于 SetManager 安装的默认 Manager，
+// Register 与 Type 按账号体系分别保存实例。没有 Manager 时，调用返回
+// errs.ErrNotInitialized；不返回 error 的调用返回零值。
 package stputil
+
+//go:generate go run ./internal/genfacade
 
 import (
 	"context"
-	"fmt"
+	"reflect"
+	"strconv"
 	"sync"
-	"time"
+	"sync/atomic"
 
 	core "github.com/sa-tokens/sa-token-go/core"
 	"github.com/sa-tokens/sa-token-go/core/adapter"
+	"github.com/sa-tokens/sa-token-go/core/errs"
 	"github.com/sa-tokens/sa-token-go/core/manager"
-	"github.com/sa-tokens/sa-token-go/core/oauth2"
 	"github.com/sa-tokens/sa-token-go/core/security"
 	"github.com/sa-tokens/sa-token-go/core/session"
 )
@@ -21,490 +32,212 @@ type (
 	SameTokenTemplate = security.SameTokenTemplate
 )
 
-// Global Manager instance | 全局Manager实例
+// Context keys of the token helpers | Token 辅助函数使用的 context 键
 var (
-	globalLogic *StpLogic
-	//globalManager *manager.Manager
-	once sync.Once
-	mu   sync.RWMutex
+	TokenValueKey  = "stplogic:tokenvalue"
+	LoginIdKey     = "stplogic:loginid"
+	PermissionsKey = "stplogic:permissions"
+	RolesKey       = "stplogic:roles"
 )
 
-// SetManager sets the global Manager (must be called first) | 设置全局Manager（必须先调用此方法）
-func SetManager(mgr *manager.Manager) {
-	if globalLogic == nil {
-		globalLogic = NewStpLogic(mgr)
-	}
-	globalLogic.SetManager(mgr)
+// LoginID is the set of types accepted as a login identifier.
+// LoginID 是可以作为登录标识的类型集合。
+type LoginID interface {
+	~string | ~int | ~int8 | ~int16 | ~int32 | ~int64 |
+		~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64
 }
 
-// GetManager gets the global Manager | 获取全局Manager
-func GetManager() *manager.Manager {
-	if globalLogic == nil {
-		panic("StpUtil not initialized, please call SetManager() first")
-	}
-	if globalLogic.GetManager() == nil {
-		panic("StpUtil not initialized, please call SetManager() first")
-	}
-	return globalLogic.GetManager()
-}
-
-// CloseManager closes global Manager and releases resources | 关闭全局 Manager 并释放资源
-func CloseManager() {
-	if globalLogic != nil {
-		globalLogic.CloseManager()
-		globalLogic.SetManager(nil) // 置 nil 避免后续误用
-	}
-}
-
-// StpLogic — global facade
-
-// SetStpLogic sets the global StpLogic instance | 设置全局 StpLogic 实例
-func SetStpLogic(logic *StpLogic) {
-	mu.Lock()
-	defer mu.Unlock()
-	globalLogic = logic
-}
-
-// GetStpLogic gets the global StpLogic instance | 获取全局 StpLogic 实例
-func GetStpLogic() *StpLogic {
-	mu.Lock()
-	defer mu.Unlock()
-	return globalLogic
-}
-
-// ============ Authentication | 登录认证 ============
-
-// Login performs user login | 用户登录
-func Login(loginID interface{}, device ...string) (string, error) {
-	return globalLogic.Login(toString(loginID), device...)
-}
-
-// LoginByToken performs login with specified token | 使用指定Token登录
-func LoginByToken(loginID interface{}, tokenValue string, device ...string) error {
-	return globalLogic.LoginByToken(toString(loginID), tokenValue, device...)
-}
-
-// Logout performs user logout | 用户登出
-func Logout(loginID interface{}, device ...string) error {
-	return globalLogic.Logout(toString(loginID), device...)
-}
-
-// LogoutByToken performs logout by token | 根据Token登出
-func LogoutByToken(tokenValue string) error {
-	return globalLogic.LogoutByToken(tokenValue)
-}
-
-// IsLogin checks if the user is logged in | 检查用户是否已登录
-func IsLogin(tokenValue string) bool {
-	return globalLogic.IsLogin(tokenValue)
-}
-
-// CheckLogin checks login status (throws error if not logged in) | 检查登录状态（未登录抛出错误）
-func CheckLogin(tokenValue string) error {
-	return globalLogic.CheckLogin(tokenValue)
-}
-
-// GetLoginID gets the login ID from token | 从Token获取登录ID
-func GetLoginID(tokenValue string) (string, error) {
-	return globalLogic.GetLoginID(tokenValue)
-}
-
-// GetLoginIDNotCheck gets login ID without checking | 获取登录ID（不检查）
-func GetLoginIDNotCheck(tokenValue string) (string, error) {
-	return globalLogic.GetLoginIDNotCheck(tokenValue)
-}
-
-// GetTokenValue gets the token value for a login ID | 获取登录ID对应的Token值
-func GetTokenValue(loginID interface{}, device ...string) (string, error) {
-	return globalLogic.GetTokenValue(toString(loginID), device...)
-}
-
-// GetTokenInfo gets token information | 获取Token信息
-func GetTokenInfo(tokenValue string) (*manager.TokenInfo, error) {
-	return globalLogic.GetTokenInfo(tokenValue)
-}
-
-// ============ Kickout | 踢人下线 ============
-
-// Kickout kicks out a user session | 踢人下线
-func Kickout(loginID interface{}, device ...string) error {
-	return globalLogic.Kickout(toString(loginID), device...)
-}
-
-// ============ Account Disable | 账号封禁 ============
-
-// Disable disables an account for specified duration | 封禁账号（指定时长）
-func Disable(loginID interface{}, duration time.Duration) error {
-	return globalLogic.Disable(toString(loginID), duration)
-}
-
-// Untie re-enables a disabled account | 解封账号
-func Untie(loginID interface{}) error {
-	return globalLogic.Untie(toString(loginID))
-}
-
-// IsDisable checks if an account is disabled | 检查账号是否被封禁
-func IsDisable(loginID interface{}) bool {
-	return globalLogic.IsDisable(toString(loginID))
-}
-
-// GetDisableTime gets remaining disable time in seconds | 获取剩余封禁时间（秒）
-func GetDisableTime(loginID interface{}) (int64, error) {
-	return globalLogic.GetDisableTime(toString(loginID))
-}
-
-// ============ Session Management | Session管理 ============
-
-// GetSession gets session by login ID | 根据登录ID获取Session
-func GetSession(loginID interface{}) (*session.Session, error) {
-	return globalLogic.GetSession(toString(loginID))
-}
-
-// GetSessionByToken gets session by token | 根据Token获取Session
-func GetSessionByToken(tokenValue string) (*session.Session, error) {
-	return globalLogic.GetSessionByToken(tokenValue)
-}
-
-// DeleteSession deletes a session | 删除Session
-func DeleteSession(loginID interface{}) error {
-	return globalLogic.DeleteSession(toString(loginID))
-}
-
-// ============ Permission Verification | 权限验证 ============
-
-// SetPermissions sets permissions for a login ID | 设置用户权限
-func SetPermissions(loginID interface{}, permissions []string) error {
-	return globalLogic.SetPermissions(toString(loginID), permissions)
-}
-
-// GetPermissions gets permission list | 获取权限列表
-func GetPermissions(loginID interface{}) ([]string, error) {
-	return globalLogic.GetPermissions(toString(loginID))
-}
-
-// HasPermission checks if has specified permission | 检查是否拥有指定权限
-func HasPermission(loginID interface{}, permission string) bool {
-	return globalLogic.HasPermission(toString(loginID), permission)
-}
-
-// HasPermissionsAnd checks if has all permissions (AND logic) | 检查是否拥有所有权限（AND逻辑）
-func HasPermissionsAnd(loginID interface{}, permissions []string) bool {
-	return globalLogic.HasPermissionsAnd(toString(loginID), permissions)
-}
-
-// HasPermissionsOr checks if has any permission (OR logic) | 检查是否拥有任一权限（OR逻辑）
-func HasPermissionsOr(loginID interface{}, permissions []string) bool {
-	return globalLogic.HasPermissionsOr(toString(loginID), permissions)
-}
-
-// ============ Role Management | 角色管理 ============
-
-// SetRoles sets roles for a login ID | 设置用户角色
-func SetRoles(loginID interface{}, roles []string) error {
-	return globalLogic.SetRoles(toString(loginID), roles)
-}
-
-// GetRoles gets role list | 获取角色列表
-func GetRoles(loginID interface{}) ([]string, error) {
-	return globalLogic.GetRoles(toString(loginID))
-}
-
-// HasRole checks if has specified role | 检查是否拥有指定角色
-func HasRole(loginID interface{}, role string) bool {
-	return globalLogic.HasRole(toString(loginID), role)
-}
-
-// HasRolesAnd checks if has all roles (AND logic) | 检查是否拥有所有角色（AND逻辑）
-func HasRolesAnd(loginID interface{}, roles []string) bool {
-	return globalLogic.HasRolesAnd(toString(loginID), roles)
-}
-
-// HasRolesOr 检查是否拥有任一角色（OR）
-func HasRolesOr(loginID interface{}, roles []string) bool {
-	return globalLogic.HasRolesOr(toString(loginID), roles)
-}
-
-// ============ Token标签 ============
-
-// SetTokenTag 设置Token标签
-func SetTokenTag(tokenValue, tag string) error {
-	return globalLogic.SetTokenTag(tokenValue, tag)
-}
-
-// GetTokenTag 获取Token标签
-func GetTokenTag(tokenValue string) (string, error) {
-	return globalLogic.GetTokenTag(tokenValue)
-}
-
-// ============ 会话查询 ============
-
-// GetTokenValueList 获取指定账号的所有Token
-func GetTokenValueList(loginID interface{}) ([]string, error) {
-	return globalLogic.GetTokenValueList(loginID)
-}
-
-// GetSessionCount 获取指定账号的Session数量
-func GetSessionCount(loginID interface{}) (int, error) {
-	return globalLogic.GetSessionCount(loginID)
-}
-
-// ============ 辅助方法 ============
-
-// toString 将interface{}转换为string
-func toString(v interface{}) string {
-	switch val := v.(type) {
-	case string:
-		return val
-	case int:
-		return intToString(val)
-	case int64:
-		return int64ToString(val)
-	case uint:
-		return uintToString(val)
-	case uint64:
-		return uint64ToString(val)
+// idString formats a login id by its underlying kind, so that a String method on
+// a named type cannot change the identity.
+// idString 按底层类型格式化登录标识，避免命名类型的 String 方法改变身份。
+func idString[T LoginID](id T) string {
+	v := reflect.ValueOf(id)
+	switch {
+	case v.CanInt():
+		return strconv.FormatInt(v.Int(), 10)
+	case v.CanUint():
+		return strconv.FormatUint(v.Uint(), 10)
 	default:
-		return ""
+		return v.String()
 	}
 }
 
-func intToString(i int) string {
-	return int64ToString(int64(i))
+// ============ Instances | 实例 ============
+
+// StpLogic calls one Manager. It is safe for concurrent use.
+// StpLogic 调用某一个 Manager，可并发使用。
+type StpLogic struct {
+	manager atomic.Pointer[manager.Manager]
+	// ctx is set only on handles returned by WithContext and never changes.
+	// ctx 只在 WithContext 返回的句柄上设置，之后不再改变。
+	ctx context.Context
 }
 
-func int64ToString(i int64) string {
-	// 简单实现，可以用 strconv.FormatInt(i, 10) 但为了减少依赖
-	if i == 0 {
-		return "0"
-	}
+var (
+	global   atomic.Pointer[StpLogic]
+	registry sync.Map // login type -> *StpLogic | 账号体系 -> *StpLogic
+)
 
-	negative := i < 0
-	if negative {
-		i = -i
-	}
-
-	var result []byte
-	for i > 0 {
-		result = append([]byte{byte('0' + i%10)}, result...)
-		i /= 10
-	}
-
-	if negative {
-		result = append([]byte{'-'}, result...)
-	}
-
-	return string(result)
+// NewStpLogic returns a handle on mgr | 返回 mgr 的句柄
+func NewStpLogic(mgr *manager.Manager) *StpLogic {
+	s := &StpLogic{}
+	s.manager.Store(mgr)
+	return s
 }
 
-func uintToString(u uint) string {
-	return uint64ToString(uint64(u))
+// current returns the default handle; without one, a handle without a Manager.
+// current 返回默认句柄；未安装时返回一个没有 Manager 的句柄。
+func current() *StpLogic {
+	if s := global.Load(); s != nil {
+		return s
+	}
+	return &StpLogic{}
 }
 
-func uint64ToString(u uint64) string {
-	if u == 0 {
-		return "0"
+// SetManager installs the default Manager | 安装默认 Manager
+func SetManager(mgr *manager.Manager) {
+	if src := pendingStpInterface.Load(); src != nil && mgr != nil {
+		mgr.SetStpInterface(*src)
 	}
-
-	var result []byte
-	for u > 0 {
-		result = append([]byte{byte('0' + u%10)}, result...)
-		u /= 10
+	if !global.CompareAndSwap(nil, NewStpLogic(mgr)) {
+		current().SetManager(mgr)
 	}
-
-	return string(result)
 }
 
-func GenerateNonce() (string, error) {
-	if globalLogic == nil {
-		panic("Manager not initialized. Call stputil.SetManager() first")
-	}
-	return globalLogic.GenerateNonce()
+// GetManager returns the default Manager, or nil | 返回默认 Manager，未安装时为 nil
+func GetManager() *manager.Manager {
+	return current().GetManager()
 }
 
-func VerifyNonce(nonce string) bool {
-	if globalLogic == nil {
-		panic("Manager not initialized. Call stputil.SetManager() first")
+// CloseManager closes the default Manager and removes it | 关闭默认 Manager 并移除
+func CloseManager() {
+	if s := global.Load(); s != nil {
+		s.CloseManager()
+		s.SetManager(nil)
 	}
-	return globalLogic.VerifyNonce(nonce)
 }
 
-func LoginWithRefreshToken(loginID interface{}, device ...string) (*security.RefreshTokenInfo, error) {
-	if globalLogic == nil {
-		panic("Manager not initialized. Call stputil.SetManager() first")
-	}
-	deviceType := "default"
-	if len(device) > 0 {
-		deviceType = device[0]
-	}
-	return globalLogic.LoginWithRefreshToken(fmt.Sprintf("%v", loginID), deviceType)
+// SetStpLogic replaces the default handle | 替换默认句柄
+func SetStpLogic(logic *StpLogic) {
+	global.Store(logic)
 }
 
-func RefreshAccessToken(refreshToken string) (*security.RefreshTokenInfo, error) {
-	if globalLogic == nil {
-		panic("Manager not initialized. Call stputil.SetManager() first")
-	}
-	return globalLogic.RefreshAccessToken(refreshToken)
+// GetStpLogic returns the default handle, or nil | 返回默认句柄，未安装时为 nil
+func GetStpLogic() *StpLogic {
+	return global.Load()
 }
 
-func RevokeRefreshToken(refreshToken string) error {
-	if globalLogic == nil {
-		panic("Manager not initialized. Call stputil.SetManager() first")
+// Register installs mgr for the account system loginType; a nil mgr removes it.
+// Register 为账号体系 loginType 安装 mgr；mgr 为 nil 时移除。
+func Register(loginType string, mgr *manager.Manager) {
+	if mgr == nil {
+		registry.Delete(loginType)
+		return
 	}
-	return globalLogic.RevokeRefreshToken(refreshToken)
+	registry.Store(loginType, NewStpLogic(mgr))
 }
 
-func GetOAuth2Server() *oauth2.OAuth2Server {
-	if globalLogic == nil {
-		panic("Manager not initialized. Call stputil.SetManager() first")
+// Type returns the handle registered for loginType. For an unknown type every
+// call fails with errs.ErrNotInitialized.
+// Type 返回 loginType 注册的句柄。未注册的类型，所有调用都以 errs.ErrNotInitialized 失败。
+func Type(loginType string) *StpLogic {
+	if v, ok := registry.Load(loginType); ok {
+		if s, ok := v.(*StpLogic); ok {
+			return s
+		}
 	}
-	return globalLogic.GetOAuth2Server()
+	return &StpLogic{}
 }
 
-// ============ Check Functions for Token-based operations | 基于Token的检查函数 ============
-
-// CheckDisable checks if the account associated with the token is disabled | 检查Token对应账号是否被封禁
-func CheckDisable(tokenValue string) error {
-	loginID, err := GetLoginID(tokenValue)
-	if err != nil {
-		return err
-	}
-	if IsDisable(loginID) {
-		return core.NewAccountDisabledError(loginID)
-	}
-	return nil
+// WithContext returns a handle on the default Manager whose calls carry ctx to
+// the storage. The package functions use context.Background.
+// WithContext 返回默认 Manager 的句柄，经由它发起的调用会把 ctx 带到存储层。
+// 包级函数使用 context.Background。
+func WithContext(ctx context.Context) *StpLogic {
+	return current().WithContext(ctx)
 }
 
-// CheckPermission checks if the token has the specified permission | 检查Token是否拥有指定权限
-func CheckPermission(tokenValue string, permission string) error {
-	loginID, err := GetLoginID(tokenValue)
-	if err != nil {
-		return err
+// WithContext returns a handle on the same Manager that carries ctx | 返回携带 ctx 的同一 Manager 句柄
+func (s *StpLogic) WithContext(ctx context.Context) *StpLogic {
+	handle := NewStpLogic(s.current())
+	handle.ctx = ctx
+	return handle
+}
+
+func (s *StpLogic) current() *manager.Manager {
+	if s == nil {
+		return nil
 	}
-	if !HasPermission(loginID, permission) {
-		return core.NewPermissionDeniedError(permission)
+	return s.manager.Load()
+}
+
+// context returns the bound context, or Background when none was bound.
+// context 返回绑定的 context，未绑定时返回 Background。
+func (s *StpLogic) context() context.Context {
+	if s.ctx == nil {
+		return context.Background()
 	}
-	return nil
+	return s.ctx
 }
 
-// CheckPermissionAnd checks if the token has all specified permissions | 检查Token是否拥有所有指定权限
-func CheckPermissionAnd(tokenValue string, permissions []string) error {
-	loginID, err := GetLoginID(tokenValue)
-	if err != nil {
-		return err
+// GetManager returns the Manager of the handle, or nil | 返回句柄的 Manager，没有则为 nil
+func (s *StpLogic) GetManager() *manager.Manager {
+	return s.current()
+}
+
+// SetManager replaces the Manager of the handle | 替换句柄的 Manager
+func (s *StpLogic) SetManager(mgr *manager.Manager) {
+	s.manager.Store(mgr)
+}
+
+// CloseManager releases the resources of the Manager | 释放 Manager 的资源
+func (s *StpLogic) CloseManager() {
+	if m := s.current(); m != nil {
+		m.CloseManager()
 	}
-	if !HasPermissionsAnd(loginID, permissions) {
-		return core.NewPermissionDeniedListError(permissions)
+}
+
+// ============ Request context | 请求上下文 ============
+
+type ctxKeyLogin struct{}
+
+// NewContext records the authenticated login id in ctx. The framework
+// middlewares call it after a request passed their checks.
+// An empty loginID leaves ctx unchanged, so an anonymous pass through an inner
+// middleware keeps the identity an outer one recorded.
+// NewContext 把已认证的登录标识写入 ctx。框架中间件在请求通过校验后调用它。
+// loginID 为空时 ctx 原样返回，内层中间件的匿名放行不会抹掉外层记录的身份。
+func NewContext(ctx context.Context, loginID string) context.Context {
+	if loginID == "" {
+		return ctx
 	}
-	return nil
+	return context.WithValue(ctx, ctxKeyLogin{}, loginID)
 }
 
-// CheckPermissionOr checks if the token has any of the specified permissions | 检查Token是否拥有任一指定权限
-func CheckPermissionOr(tokenValue string, permissions []string) error {
-	loginID, err := GetLoginID(tokenValue)
-	if err != nil {
-		return err
+// FromContext returns the login id of the request: a switched identity first,
+// then the authenticated one.
+// FromContext 返回当前请求的登录标识：优先取临时切换的身份，其次取已认证的身份。
+func FromContext(ctx context.Context) (string, bool) {
+	if id := GetSwitchLoginID(ctx); id != "" {
+		return id, true
 	}
-	if !HasPermissionsOr(loginID, permissions) {
-		return core.NewPermissionDeniedListError(permissions)
-	}
-	return nil
+	id, ok := ctx.Value(ctxKeyLogin{}).(string)
+	return id, ok && id != ""
 }
 
-// GetPermissionList gets permission list for the token | 获取Token对应的权限列表
-func GetPermissionList(tokenValue string) ([]string, error) {
-	loginID, err := GetLoginID(tokenValue)
-	if err != nil {
-		return nil, err
-	}
-	return GetPermissions(loginID)
-}
-
-// CheckRole checks if the token has the specified role | 检查Token是否拥有指定角色
-func CheckRole(tokenValue string, role string) error {
-	loginID, err := GetLoginID(tokenValue)
-	if err != nil {
-		return err
-	}
-	if !HasRole(loginID, role) {
-		return core.NewRoleDeniedError(role)
-	}
-	return nil
-}
-
-// CheckRoleAnd checks if the token has all specified roles | 检查Token是否拥有所有指定角色
-func CheckRoleAnd(tokenValue string, roles []string) error {
-	loginID, err := GetLoginID(tokenValue)
-	if err != nil {
-		return err
-	}
-	if !HasRolesAnd(loginID, roles) {
-		return core.NewRoleDeniedListError(roles)
-	}
-	return nil
-}
-
-// CheckRoleOr checks if the token has any of the specified roles | 检查Token是否拥有任一指定角色
-func CheckRoleOr(tokenValue string, roles []string) error {
-	loginID, err := GetLoginID(tokenValue)
-	if err != nil {
-		return err
-	}
-	if !HasRolesOr(loginID, roles) {
-		return core.NewRoleDeniedListError(roles)
-	}
-	return nil
-}
-
-// GetRoleList gets role list for the token | 获取Token对应的角色列表
-func GetRoleList(tokenValue string) ([]string, error) {
-	loginID, err := GetLoginID(tokenValue)
-	if err != nil {
-		return nil, err
-	}
-	return GetRoles(loginID)
-}
-
-// GetTokenSession loads Token-Session (token-scoped) | 获取 Token-Session
-func GetTokenSession(tokenValue string) (*session.Session, error) {
-	return globalLogic.GetTokenSession(tokenValue)
-}
-
-// GetTokenSessionOrCreate loads or creates Token-Session | 获取或创建 Token-Session
-func GetTokenSessionOrCreate(tokenValue string) (*session.Session, error) {
-	return globalLogic.GetTokenSessionOrCreate(tokenValue)
-}
-
-// GetAnonTokenSession anonymous Token-Session | 匿名 Token-Session
-func GetAnonTokenSession(currentToken string, ctx adapter.RequestContext) (*session.Session, error) {
-	return globalLogic.GetAnonTokenSession(currentToken, ctx)
-}
-
-// DeleteTokenSession removes Token-Session | 删除 Token-Session
-func DeleteTokenSession(tokenValue string) error {
-	return globalLogic.DeleteTokenSession(tokenValue)
-}
-
-// Replaced overrun logout | 顶号下线
-func Replaced(loginID interface{}, device ...string) error {
-	return globalLogic.Replaced(toString(loginID), device...)
-}
-
-// ReplacedByToken overrun logout by token | 按 Token 顶号下线
-func ReplacedByToken(tokenValue string) error {
-	return globalLogic.ReplacedByToken(tokenValue)
-}
-
-// KickoutByToken kicks by token | 按 Token 踢下线
-func KickoutByToken(tokenValue string) error {
-	return globalLogic.KickoutByToken(tokenValue)
-}
-
-// SetTokenValueToCtx writes token into context for downstream GetLoginIDFromCtx | 将 Token 写入上下文
+// SetTokenValueToCtx stores the token in ctx under TokenValueKey | 以 TokenValueKey 把 Token 写入 ctx
 func SetTokenValueToCtx(parent context.Context, token string) context.Context {
 	return context.WithValue(parent, TokenValueKey, token)
 }
 
-// GetLoginIDFromCtx prefers SwitchTo loginId, else resolves token from context | 优先 SwitchTo，再从 Token 解析
+// GetTokenValueFromCtx reads the token stored under TokenValueKey | 读取以 TokenValueKey 写入的 Token
+func GetTokenValueFromCtx(ctx context.Context) string {
+	s, _ := ctx.Value(TokenValueKey).(string)
+	return s
+}
+
+// GetLoginIDFromCtx returns the switched identity, or the owner of the token in ctx.
+// GetLoginIDFromCtx 返回切换后的身份，否则返回 ctx 中 Token 的归属账号。
 func GetLoginIDFromCtx(ctx context.Context) (string, error) {
 	if id := GetSwitchLoginID(ctx); id != "" {
 		return id, nil
@@ -513,175 +246,160 @@ func GetLoginIDFromCtx(ctx context.Context) (string, error) {
 	if tv == "" {
 		return "", core.ErrNotLogin
 	}
-	return GetLoginID(tv)
+	return WithContext(ctx).GetLoginID(tv)
 }
 
-// GetTokenValueFromCtx reads token from context key stputil.TokenValueKey if set | 从上下文取 Token
-func GetTokenValueFromCtx(ctx context.Context) string {
-	if v := ctx.Value(TokenValueKey); v != nil {
-		if s, ok := v.(string); ok {
-			return s
-		}
-	}
-	return ""
-}
-
-// GetTokenInfoFromCtx builds token info using GetTokenValueFromCtx | 从上下文取 TokenInfo
+// GetTokenInfoFromCtx returns the record of the token in ctx | 返回 ctx 中 Token 的记录
 func GetTokenInfoFromCtx(ctx context.Context) (*manager.TokenInfo, error) {
 	tv := GetTokenValueFromCtx(ctx)
 	if tv == "" {
 		return nil, core.ErrNotLogin
 	}
-	return GetTokenInfo(tv)
+	return WithContext(ctx).GetTokenInfo(tv)
 }
 
-// LoginRememberMe performs login with remember-me mode | 记住我模式登录
-func LoginRememberMe(loginID interface{}, device ...string) (string, error) {
-	return globalLogic.LoginRememberMe(toString(loginID), device...)
+// ============ Calls that do more than delegate | 不只是转发的调用 ============
+
+// CheckDisable fails when the owner of the token is banned | Token 归属账号被封禁时返回错误
+func (s *StpLogic) CheckDisable(tokenValue string) error {
+	loginID, err := s.GetLoginID(tokenValue)
+	if err != nil {
+		return err
+	}
+	if s.IsDisable(loginID) {
+		return core.NewAccountDisabledError(loginID)
+	}
+	return nil
 }
 
-// IsRememberMeLogin checks if token was created with remember-me | 检查是否为记住我模式登录
-func IsRememberMeLogin(tokenValue string) (bool, error) {
-	return globalLogic.IsRememberMeLogin(tokenValue)
+// CheckPermission requires the token to hold permission | 要求 Token 拥有指定权限
+func (s *StpLogic) CheckPermission(tokenValue string, permission string) error {
+	loginID, err := s.GetLoginID(tokenValue)
+	if err != nil {
+		return err
+	}
+	if !s.HasPermission(loginID, permission) {
+		return core.NewPermissionDeniedError(permission)
+	}
+	return nil
 }
 
-// UpdateLastActiveToNow updates active time | 更新活跃时间
-func UpdateLastActiveToNow(tokenValue string) error {
-	return globalLogic.UpdateLastActiveToNow(tokenValue)
+// CheckPermissionAnd requires every permission | 要求拥有全部权限
+func (s *StpLogic) CheckPermissionAnd(tokenValue string, permissions []string) error {
+	loginID, err := s.GetLoginID(tokenValue)
+	if err != nil {
+		return err
+	}
+	if !s.HasPermissionsAnd(loginID, permissions) {
+		return core.NewPermissionDeniedListError(permissions)
+	}
+	return nil
 }
 
-func GetTokenLastActiveTime(tokenValue string) (int64, error) {
-	return globalLogic.GetTokenLastActiveTime(tokenValue)
+// CheckPermissionOr requires any of the permissions | 要求拥有任一权限
+func (s *StpLogic) CheckPermissionOr(tokenValue string, permissions []string) error {
+	loginID, err := s.GetLoginID(tokenValue)
+	if err != nil {
+		return err
+	}
+	if !s.HasPermissionsOr(loginID, permissions) {
+		return core.NewPermissionDeniedListError(permissions)
+	}
+	return nil
 }
 
-func CheckActiveTimeout(tokenValue string) error {
-	return globalLogic.CheckActiveTimeout(tokenValue)
+// GetPermissionList returns the permissions of the token owner | 返回 Token 归属账号的权限
+func (s *StpLogic) GetPermissionList(tokenValue string) ([]string, error) {
+	loginID, err := s.GetLoginID(tokenValue)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetPermissions(loginID)
 }
 
-func GetTokenTimeout(tokenValue string) (int64, error) {
-	return globalLogic.GetTokenTimeout(tokenValue)
+// CheckRole requires the token to hold role | 要求 Token 拥有指定角色
+func (s *StpLogic) CheckRole(tokenValue string, role string) error {
+	loginID, err := s.GetLoginID(tokenValue)
+	if err != nil {
+		return err
+	}
+	if !s.HasRole(loginID, role) {
+		return core.NewRoleDeniedError(role)
+	}
+	return nil
 }
 
-func GetSessionTimeout(loginID interface{}) (int64, error) {
-	return globalLogic.GetSessionTimeout(toString(loginID))
+// CheckRoleAnd requires every role | 要求拥有全部角色
+func (s *StpLogic) CheckRoleAnd(tokenValue string, roles []string) error {
+	loginID, err := s.GetLoginID(tokenValue)
+	if err != nil {
+		return err
+	}
+	if !s.HasRolesAnd(loginID, roles) {
+		return core.NewRoleDeniedListError(roles)
+	}
+	return nil
 }
 
-func GetTokenSessionTimeout(tokenValue string) (int64, error) {
-	return globalLogic.GetTokenSessionTimeout(tokenValue)
+// CheckRoleOr requires any of the roles | 要求拥有任一角色
+func (s *StpLogic) CheckRoleOr(tokenValue string, roles []string) error {
+	loginID, err := s.GetLoginID(tokenValue)
+	if err != nil {
+		return err
+	}
+	if !s.HasRolesOr(loginID, roles) {
+		return core.NewRoleDeniedListError(roles)
+	}
+	return nil
 }
 
-func RenewTimeout(tokenValue string, sec int64) error {
-	return globalLogic.RenewTimeout(tokenValue, sec)
+// GetRoleList returns the roles of the token owner | 返回 Token 归属账号的角色
+func (s *StpLogic) GetRoleList(tokenValue string) ([]string, error) {
+	loginID, err := s.GetLoginID(tokenValue)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetRoles(loginID)
 }
 
-func SearchTokenValue(keyword string, start, size int, asc bool) ([]string, error) {
-	return globalLogic.SearchTokenValue(keyword, start, size, asc)
+// GetTokenSession loads the existing Token-Session | 读取已有的 Token-Session
+func (s *StpLogic) GetTokenSession(tokenValue string) (*session.Session, error) {
+	m := s.current()
+	if m == nil {
+		return nil, errs.ErrNotInitialized
+	}
+	return m.GetTokenSession(s.context(), tokenValue, false)
 }
 
-func SearchSessionID(keyword string, start, size int, asc bool) ([]string, error) {
-	return globalLogic.SearchSessionID(keyword, start, size, asc)
+// GetTokenSessionOrCreate loads or creates the Token-Session | 读取或创建 Token-Session
+func (s *StpLogic) GetTokenSessionOrCreate(tokenValue string) (*session.Session, error) {
+	m := s.current()
+	if m == nil {
+		return nil, errs.ErrNotInitialized
+	}
+	return m.GetTokenSession(s.context(), tokenValue, true)
 }
 
-func SearchTokenSessionID(keyword string, start, size int, asc bool) ([]string, error) {
-	return globalLogic.SearchTokenSessionID(keyword, start, size, asc)
+// GetAnonTokenSession returns the Token-Session of an anonymous caller, using the
+// context of the request.
+// GetAnonTokenSession 返回匿名调用方的 Token-Session，使用请求的 context。
+func (s *StpLogic) GetAnonTokenSession(currentToken string, rc adapter.RequestContext) (*session.Session, error) {
+	m := s.current()
+	if m == nil {
+		return nil, errs.ErrNotInitialized
+	}
+	return m.GetAnonTokenSession(rc.Context(), currentToken, rc)
 }
 
-func GetTokenValueByLoginID(loginID interface{}, device ...string) (string, error) {
-	return globalLogic.GetTokenValueByLoginID(loginID, device...)
-}
-
-func GetTerminalListByLoginID(loginID interface{}, device ...string) ([]string, error) {
-	return globalLogic.GetTerminalListByLoginID(toString(loginID), device...)
-}
-
-func GetTerminalInfo(tokenValue string) (*manager.TokenInfo, error) {
-	return globalLogic.GetTerminalInfo(tokenValue)
-}
-
-func GetLoginDeviceType(tokenValue string) (string, error) {
-	return globalLogic.GetLoginDeviceType(tokenValue)
-}
-
-func GetLoginDeviceID(tokenValue string) (string, error) {
-	return globalLogic.GetLoginDeviceID(tokenValue)
-}
-
-func IsTrustDeviceID(loginID interface{}, deviceID string) bool {
-	return globalLogic.IsTrustDeviceID(toString(loginID), deviceID)
-}
-
-// ============ API Key | API Key 管理 ============
-
-func CreateApiKey(loginID, title string, expireSeconds int64, extra string) (*security.ApiKeyInfo, error) {
-	return globalLogic.CreateApiKey(loginID, title, expireSeconds, extra)
-}
-
-func GetApiKeyInfo(key string) (*security.ApiKeyInfo, error) {
-	return globalLogic.GetApiKeyInfo(key)
-}
-
-func VerifyApiKey(key string) (*security.ApiKeyInfo, error) {
-	return globalLogic.VerifyApiKey(key)
-}
-
-func DeleteApiKey(key string) error {
-	return globalLogic.DeleteApiKey(key)
-}
-
-func DisableApiKey(key string) error {
-	return globalLogic.DisableApiKey(key)
-}
-
-func EnableApiKey(key string) error {
-	return globalLogic.EnableApiKey(key)
-}
-
-// ============ Signature | 参数签名 ============
-
-func Sign(params map[string]string, secret string) string {
-	return globalLogic.Sign(params, secret)
-}
-
-func VerifySign(params map[string]string, secret, timestamp, nonce, signature string, maxAgeSeconds int64) error {
-	return globalLogic.VerifySign(params, secret, timestamp, nonce, signature, maxAgeSeconds)
-}
-
-// ============ Temp Token | 临时Token ============
-
-func CreateTempToken(loginID string, expireSeconds int64, extra string) (*security.TempTokenInfo, error) {
-	return globalLogic.CreateTempToken(loginID, expireSeconds, extra)
-}
-
-func VerifyTempToken(token string) (*security.TempTokenInfo, error) {
-	return globalLogic.VerifyTempToken(token)
-}
-
-func GetTempTokenInfo(token string) (*security.TempTokenInfo, error) {
-	return globalLogic.GetTempTokenInfo(token)
-}
-
-func DeleteTempToken(token string) error {
-	return globalLogic.DeleteTempToken(token)
-}
-
-// ============ Same-Token | 服务间调用令牌 ============
-
-// GetSameToken returns the current same-token | 获取服务间调用令牌
-func GetSameToken() (string, error) {
-	return globalLogic.GetSameToken()
-}
-
-// RefreshSameToken rotates the same-token | 刷新服务间调用令牌
-func RefreshSameToken() (string, error) {
-	return globalLogic.RefreshSameToken()
-}
-
-// CheckSameToken validates a same-token value | 验证服务间调用令牌
-func CheckSameToken(tokenValue string) error {
-	return globalLogic.CheckSameToken(tokenValue)
-}
-
-// IsSameTokenValid checks if a same-token is valid | 检查服务间调用令牌是否有效
-func IsSameTokenValid(tokenValue string) bool {
-	return globalLogic.IsSameTokenValid(tokenValue)
+// LoginWithRefreshToken signs in and issues a refresh token | 登录并签发刷新令牌
+func (s *StpLogic) LoginWithRefreshToken(loginID string, device ...string) (*security.RefreshTokenInfo, error) {
+	m := s.current()
+	if m == nil {
+		return nil, errs.ErrNotInitialized
+	}
+	deviceType := manager.DefaultDevice
+	if len(device) > 0 {
+		deviceType = device[0]
+	}
+	return m.LoginWithRefreshToken(s.context(), loginID, deviceType)
 }

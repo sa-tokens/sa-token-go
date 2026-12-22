@@ -171,7 +171,7 @@ func main() {
     r.Use(plugin.PathAuthMiddleware(pathAuthConfig))
     
     // Public routes (excluded from auth)
-    r.POST("/api/auth/login", plugin.LoginHandler)
+    r.POST("/api/auth/login", loginHandler) // your own login handler | 你自己的登录处理器
     r.POST("/api/auth/register", registerHandler)
     r.GET("/api/public/status", getStatus)
     

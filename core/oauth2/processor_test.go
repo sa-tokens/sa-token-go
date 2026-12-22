@@ -1,6 +1,7 @@
 package oauth2_test
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/sa-tokens/sa-token-go/core/config"
 	"github.com/sa-tokens/sa-token-go/core/manager"
 	oauth2 "github.com/sa-tokens/sa-token-go/core/oauth2"
+	"github.com/sa-tokens/sa-token-go/core/oauth2/granttype"
 	"github.com/sa-tokens/sa-token-go/storage/memory"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -43,9 +45,10 @@ func (s *stubRC) SetCookieWithOptions(_ *adapter.CookieOptions)        {}
 func (s *stubRC) Set(string, any)                                      {}
 func (s *stubRC) Get(string) (any, bool)                               { return nil, false }
 func (s *stubRC) GetString(string) string                              { return "" }
-func (s *stubRC) MustGet(string) any                                   { return nil }
-func (s *stubRC) Abort()                                               {}
-func (s *stubRC) IsAborted() bool                                      { return false }
+func (s *stubRC) Context() context.Context                             { return context.Background() }
+
+func (s *stubRC) Abort()          {}
+func (s *stubRC) IsAborted() bool { return false }
 
 type staticLoader map[string]*oauth2.ClientModel
 
@@ -101,7 +104,12 @@ func oauthProcessorFixture(t *testing.T) (*oauth2.OAuth2ServerProcessor, *oauth2
 	mgr := manager.NewManager(st, cfg)
 
 	paths := oauth2.APIPaths{Token: "/oauth2/token"}
-	p := oauth2.NewOAuth2ServerProcessor(tpl, srv, mgr, paths, nil, testUserAuth{})
+	grants := granttype.NewRegistry()
+	grants.Register(granttype.AuthorizationCodeHandler{})
+	grants.Register(granttype.PasswordHandler{}) // off by default | 默认不启用
+	grants.Register(granttype.ClientCredentialsHandler{})
+	grants.Register(granttype.RefreshTokenHandler{})
+	p := oauth2.NewOAuth2ServerProcessor(tpl, srv, mgr, paths, grants, testUserAuth{})
 	return p, srv, mgr
 }
 
@@ -145,7 +153,7 @@ func TestProcessorToken_Password(t *testing.T) {
 
 func TestProcessorToken_AuthorizationCode(t *testing.T) {
 	p, srv, _ := oauthProcessorFixture(t)
-	ac, err := srv.GenerateAuthorizationCode("c1", "http://127.0.0.1/cb", "user9", []string{"openid"})
+	ac, err := srv.GenerateAuthorizationCode(t.Context(), "c1", "http://127.0.0.1/cb", "user9", []string{"openid"})
 	require.NoError(t, err)
 
 	ctx := &stubRC{
@@ -168,7 +176,7 @@ func TestProcessorToken_AuthorizationCode(t *testing.T) {
 
 func TestProcessorToken_RefreshToken(t *testing.T) {
 	p, srv, _ := oauthProcessorFixture(t)
-	ac, err := srv.GenerateAuthorizationCode("c1", "http://127.0.0.1/cb", "user8", nil)
+	ac, err := srv.GenerateAuthorizationCode(t.Context(), "c1", "http://127.0.0.1/cb", "user8", nil)
 	require.NoError(t, err)
 	first := &stubRC{
 		path: "/oauth2/token",

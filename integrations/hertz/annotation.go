@@ -3,167 +3,57 @@ package hertz
 import (
 	"context"
 	"reflect"
-	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
+
 	"github.com/sa-tokens/sa-token-go/core"
+	"github.com/sa-tokens/sa-token-go/core/httpx"
 	"github.com/sa-tokens/sa-token-go/stputil"
 )
 
-// Annotation constants | 注解常量
+// Annotation lists the checks of one handler, see httpx.Annotation.
+// Annotation 描述一个处理器的校验项，见 httpx.Annotation。
+type Annotation = httpx.Annotation
+
+// Annotation tag names | 注解标签名
 const (
-	TagSaCheckLogin      = "sa_check_login"
-	TagSaCheckRole       = "sa_check_role"
-	TagSaCheckPermission = "sa_check_permission"
-	TagSaCheckDisable    = "sa_check_disable"
-	TagSaIgnore          = "sa_ignore"
+	TagSaCheckLogin      = httpx.TagSaCheckLogin
+	TagSaCheckRole       = httpx.TagSaCheckRole
+	TagSaCheckPermission = httpx.TagSaCheckPermission
+	TagSaCheckDisable    = httpx.TagSaCheckDisable
+	TagSaIgnore          = httpx.TagSaIgnore
+	TagSaMode            = httpx.TagSaMode
 )
 
-// Annotation annotation structure | 注解结构体
-type Annotation struct {
-	CheckLogin      bool     `json:"checkLogin"`
-	CheckRole       []string `json:"checkRole"`
-	CheckPermission []string `json:"checkPermission"`
-	CheckDisable    bool     `json:"checkDisable"`
-	Ignore          bool     `json:"ignore"`
+// ParseTag parses a comma-separated struct tag | 解析逗号分隔的结构体标签
+func ParseTag(tag string) *Annotation { return httpx.ParseTag(tag) }
+
+// GetHandler wraps a handler with annotation checks against the default Manager.
+// GetHandler 用默认 Manager 为处理器加上注解校验。
+func GetHandler(handler any, annotations ...*Annotation) app.HandlerFunc {
+	return annotationHandler(stputil.GetManager, handler, annotations...)
 }
 
-// ParseTag parses struct tags | 解析结构体标签
-func ParseTag(tag string) *Annotation {
-	ann := &Annotation{}
-
-	if tag == "" {
-		return ann
-	}
-
-	parts := strings.Split(tag, ",")
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		switch {
-		case part == TagSaCheckLogin || part == "login":
-			ann.CheckLogin = true
-		case strings.HasPrefix(part, TagSaCheckRole+"=") || strings.HasPrefix(part, "role="):
-			roles := strings.TrimPrefix(part, TagSaCheckRole+"=")
-			roles = strings.TrimPrefix(roles, "role=")
-			if roles != "" {
-				ann.CheckRole = strings.Split(roles, "|")
-			}
-		case strings.HasPrefix(part, TagSaCheckPermission+"=") || strings.HasPrefix(part, "permission="):
-			perms := strings.TrimPrefix(part, TagSaCheckPermission+"=")
-			perms = strings.TrimPrefix(perms, "permission=")
-			if perms != "" {
-				ann.CheckPermission = strings.Split(perms, "|")
-			}
-		case part == TagSaCheckDisable || part == "disable":
-			ann.CheckDisable = true
-		case part == TagSaIgnore || part == "ignore":
-			ann.Ignore = true
-		}
-	}
-
-	return ann
+// GetHandler wraps a handler with annotation checks against the Manager of the
+// plugin, for applications with more than one account system.
+// GetHandler 用插件自己的 Manager 做注解校验，供多账号体系使用。
+func (p *Plugin) GetHandler(handler any, annotations ...*Annotation) app.HandlerFunc {
+	return annotationHandler(func() *core.Manager { return p.manager }, handler, annotations...)
 }
 
-// Validate validates if annotation is valid | 验证注解是否有效
-func (a *Annotation) Validate() bool {
-	if a.Ignore {
-		return true // When ignore is true, other checks are invalid | 忽略认证时，其他检查无效
-	}
-
-	count := 0
-	if a.CheckLogin {
-		count++
-	}
-	if len(a.CheckRole) > 0 {
-		count++
-	}
-	if len(a.CheckPermission) > 0 {
-		count++
-	}
-	if a.CheckDisable {
-		count++
-	}
-
-	// At most one check type allowed | 最多只能有一个检查类型
-	return count <= 1
-}
-
-// GetHandler gets handler with annotations | 获取带注解的处理器
-func GetHandler(handler interface{}, annotations ...*Annotation) app.HandlerFunc {
+// annotationHandler builds the handler; manager is resolved per request, so the
+// default Manager may be installed after the routes.
+// annotationHandler 构造处理器；manager 在每次请求时取值，默认 Manager 可以晚于路由注册安装。
+func annotationHandler(manager func() *core.Manager, handler any, annotations ...*Annotation) app.HandlerFunc {
+	ann := firstAnnotation(annotations)
 	return func(ctx context.Context, c *app.RequestContext) {
-		if len(annotations) > 0 && annotations[0].Ignore {
-			if callHandler(handler, ctx, c) {
-				return
-			}
-			c.Next(ctx)
-			return
-		}
-
-		hCtx := NewHertzContext(c)
-		saCtx := core.NewContext(hCtx, stputil.GetManager())
-		token := saCtx.GetTokenValue()
-
-		if token == "" {
-			writeErrorResponse(c, core.NewNotLoginError())
+		d := httpx.Check(NewHertzContext(ctx, c), manager(), ann)
+		if !d.Allow {
+			writeDecision(c, d)
 			c.Abort()
 			return
 		}
-
-		if !stputil.IsLogin(token) {
-			writeErrorResponse(c, core.NewNotLoginError())
-			c.Abort()
-			return
-		}
-
-		loginID, err := stputil.GetLoginID(token)
-		if err != nil {
-			writeErrorResponse(c, err)
-			c.Abort()
-			return
-		}
-
-		// Check if account is disabled | 检查是否被封禁
-		if len(annotations) > 0 && annotations[0].CheckDisable {
-			if stputil.IsDisable(loginID) {
-				writeErrorResponse(c, core.NewAccountDisabledError(loginID))
-				c.Abort()
-				return
-			}
-		}
-
-		// Check permission | 检查权限
-		if len(annotations) > 0 && len(annotations[0].CheckPermission) > 0 {
-			hasPermission := false
-			for _, perm := range annotations[0].CheckPermission {
-				if stputil.HasPermission(loginID, strings.TrimSpace(perm)) {
-					hasPermission = true
-					break
-				}
-			}
-			if !hasPermission {
-				writeErrorResponse(c, core.NewPermissionDeniedError(strings.Join(annotations[0].CheckPermission, ",")))
-				c.Abort()
-				return
-			}
-		}
-
-		// Check role | 检查角色
-		if len(annotations) > 0 && len(annotations[0].CheckRole) > 0 {
-			hasRole := false
-			for _, role := range annotations[0].CheckRole {
-				if stputil.HasRole(loginID, strings.TrimSpace(role)) {
-					hasRole = true
-					break
-				}
-			}
-			if !hasRole {
-				writeErrorResponse(c, core.NewRoleDeniedError(strings.Join(annotations[0].CheckRole, ",")))
-				c.Abort()
-				return
-			}
-		}
-
-		// All checks passed, execute original handler or continue | 所有检查通过，执行原函数或继续
+		ctx = stputil.NewContext(ctx, d.LoginID)
 		if callHandler(handler, ctx, c) {
 			return
 		}
@@ -171,7 +61,15 @@ func GetHandler(handler interface{}, annotations ...*Annotation) app.HandlerFunc
 	}
 }
 
-func callHandler(handler interface{}, ctx context.Context, c *app.RequestContext) bool {
+// firstAnnotation returns the first annotation, or nil | 返回第一个注解，没有则为 nil
+func firstAnnotation(annotations []*Annotation) *Annotation {
+	if len(annotations) == 0 {
+		return nil
+	}
+	return annotations[0]
+}
+
+func callHandler(handler any, ctx context.Context, c *app.RequestContext) bool {
 	if handler == nil {
 		return false
 	}
@@ -238,13 +136,13 @@ func WithAnnotation(ann *Annotation) app.HandlerFunc {
 }
 
 // ProcessStructAnnotations processes annotations on struct tags | 处理结构体上的注解标签
-func ProcessStructAnnotations(handler interface{}) app.HandlerFunc {
+func ProcessStructAnnotations(handler any) app.HandlerFunc {
 	handlerValue := reflect.ValueOf(handler)
 	handlerType := reflect.TypeOf(handler)
 
 	// Find method name, usually the last path segment | 查找方法名，通常是最后一个路径段
 	methodName := "unknown"
-	if handlerType.Kind() == reflect.Ptr {
+	if handlerType.Kind() == reflect.Pointer {
 		handlerType = handlerType.Elem()
 	}
 	if handlerType.Kind() == reflect.Struct {
@@ -267,12 +165,12 @@ func parseMethodAnnotation(t reflect.Type, methodName string) *Annotation {
 
 // HandlerWithAnnotations 带注解的处理器包装器
 type HandlerWithAnnotations struct {
-	Handler     interface{}
+	Handler     any
 	Annotations []*Annotation
 }
 
 // NewHandlerWithAnnotations 创建带注解的处理器
-func NewHandlerWithAnnotations(handler interface{}, annotations ...*Annotation) *HandlerWithAnnotations {
+func NewHandlerWithAnnotations(handler any, annotations ...*Annotation) *HandlerWithAnnotations {
 	return &HandlerWithAnnotations{
 		Handler:     handler,
 		Annotations: annotations,
@@ -284,79 +182,7 @@ func (h *HandlerWithAnnotations) ToGinHandler() app.HandlerFunc {
 	return GetHandler(h.Handler, h.Annotations...)
 }
 
-// Middleware 创建中间件版本
+// Middleware is the middleware form of GetHandler | GetHandler 的中间件形式
 func Middleware(annotations ...*Annotation) app.HandlerFunc {
-	return func(ctx context.Context, c *app.RequestContext) {
-		if len(annotations) > 0 && annotations[0].Ignore {
-			c.Next(ctx)
-			return
-		}
-
-		hCtx := NewHertzContext(c)
-		saCtx := core.NewContext(hCtx, stputil.GetManager())
-		token := saCtx.GetTokenValue()
-
-		if token == "" {
-			writeErrorResponse(c, core.NewNotLoginError())
-			c.Abort()
-			return
-		}
-
-		if !stputil.IsLogin(token) {
-			writeErrorResponse(c, core.NewNotLoginError())
-			c.Abort()
-			return
-		}
-
-		loginID, err := stputil.GetLoginID(token)
-		if err != nil {
-			writeErrorResponse(c, err)
-			c.Abort()
-			return
-		}
-
-		// 检查是否被封禁
-		if len(annotations) > 0 && annotations[0].CheckDisable {
-			if stputil.IsDisable(loginID) {
-				writeErrorResponse(c, core.NewAccountDisabledError(loginID))
-				c.Abort()
-				return
-			}
-		}
-
-		// 检查权限
-		if len(annotations) > 0 && len(annotations[0].CheckPermission) > 0 {
-			hasPermission := false
-			for _, perm := range annotations[0].CheckPermission {
-				if stputil.HasPermission(loginID, strings.TrimSpace(perm)) {
-					hasPermission = true
-					break
-				}
-			}
-			if !hasPermission {
-				writeErrorResponse(c, core.NewPermissionDeniedError(strings.Join(annotations[0].CheckPermission, ",")))
-				c.Abort()
-				return
-			}
-		}
-
-		// 检查角色
-		if len(annotations) > 0 && len(annotations[0].CheckRole) > 0 {
-			hasRole := false
-			for _, role := range annotations[0].CheckRole {
-				if stputil.HasRole(loginID, strings.TrimSpace(role)) {
-					hasRole = true
-					break
-				}
-			}
-			if !hasRole {
-				writeErrorResponse(c, core.NewRoleDeniedError(strings.Join(annotations[0].CheckRole, ",")))
-				c.Abort()
-				return
-			}
-		}
-
-		// 所有检查通过，继续下一个处理器
-		c.Next(ctx)
-	}
+	return GetHandler(nil, annotations...)
 }

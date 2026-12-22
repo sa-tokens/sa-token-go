@@ -1,25 +1,57 @@
+# golangci-lint v2; CI pins the exact release.
+# golangci-lint v2 配置；CI 固定具体版本。
+version: "2"
+
 run:
   timeout: 5m
 
 linters:
+  default: none
   enable:
-    - gofmt
     - govet
     - staticcheck
-    - gosimple
     - ineffassign
-  disable:
+    # A dropped error must be visible: `_ =` with a comment saying what is lost.
+    # 丢弃错误必须显式：写 `_ =` 并注释说明后果。
     - errcheck
     - unused
+    # Library code must not panic. | 库代码不允许 panic。
+    - forbidigo
+  settings:
+    errcheck:
+      # A single-value type assertion panics | 单值类型断言会 panic
+      check-type-assertions: true
+      check-blank: false
+    forbidigo:
+      forbid:
+        - pattern: ^panic$
+          msg: return an error instead | 请返回 error
+    staticcheck:
+      # ST (naming, comments) and QF (quick fixes) are style, not defects.
+      # ST（命名、注释）和 QF（改写建议）属于风格，不是缺陷。
+      checks:
+        - all
+        - -ST*
+        - -QF*
+        - -SA1029
+        - -SA1019
+  exclusions:
+    paths:
+      - examples
+    rules:
+      - path: _test\.go
+        linters:
+          - forbidigo
+          - errcheck
 
-linters-settings:
-  staticcheck:
-    checks:
-      - all
-      - -SA1029
-      - -SA1019
+formatters:
+  enable:
+    - gofmt
+  exclusions:
+    paths:
+      - examples
 
 issues:
-  exclude-dirs:
-    - examples
-    - demo
+  # Report everything at once | 一次报全，不截断
+  max-issues-per-linter: 0
+  max-same-issues: 0

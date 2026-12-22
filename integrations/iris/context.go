@@ -1,6 +1,8 @@
 package iris
 
 import (
+	"context"
+	"maps"
 	"net"
 	"net/http"
 	"strings"
@@ -24,6 +26,11 @@ type IrisContext struct {
 // 让 core 在不依赖 Iris 具体类型的前提下读写请求信息。
 func NewIrisContext(c irisfw.Context) adapter.RequestContext {
 	return &IrisContext{c: c}
+}
+
+// Context returns the context of the request | 返回请求的 context
+func (i *IrisContext) Context() context.Context {
+	return i.c.Request().Context()
 }
 
 // GetHeader returns a request header value. | GetHeader 读取请求头。
@@ -83,11 +90,11 @@ func (i *IrisContext) GetPath() string { return i.c.Path() }
 
 // Set stores a per-request key/value for downstream handlers/middlewares.
 // Set 写入请求级上下文键值，供后续 handler/中间件读取。
-func (i *IrisContext) Set(key string, value interface{}) { i.c.Values().Set(key, value) }
+func (i *IrisContext) Set(key string, value any) { i.c.Values().Set(key, value) }
 
 // Get reads a per-request key/value; returns (nil, false) when absent.
 // Get 读取请求级上下文键值，键不存在返回 (nil, false)。
-func (i *IrisContext) Get(key string) (interface{}, bool) {
+func (i *IrisContext) Get(key string) (any, bool) {
 	v := i.c.Values().Get(key)
 	return v, v != nil
 }
@@ -97,9 +104,7 @@ func (i *IrisContext) Get(key string) (interface{}, bool) {
 func (i *IrisContext) GetHeaders() map[string][]string {
 	src := i.c.Request().Header
 	out := make(map[string][]string, len(src))
-	for k, v := range src {
-		out[k] = v
-	}
+	maps.Copy(out, src)
 	return out
 }
 
@@ -107,9 +112,7 @@ func (i *IrisContext) GetHeaders() map[string][]string {
 func (i *IrisContext) GetQueryAll() map[string][]string {
 	src := i.c.Request().URL.Query()
 	out := make(map[string][]string, len(src))
-	for k, v := range src {
-		out[k] = v
-	}
+	maps.Copy(out, src)
 	return out
 }
 
@@ -152,17 +155,6 @@ func (i *IrisContext) SetCookieWithOptions(options *adapter.CookieOptions) {
 // GetString reads a context value as string; returns "" when absent or type-mismatched.
 // GetString 以字符串方式读取上下文键值，键不存在或类型不符返回空串。
 func (i *IrisContext) GetString(key string) string { return i.c.Values().GetString(key) }
-
-// MustGet reads a context value; panics when absent. Callers must ensure the key is set
-// by an upstream middleware.
-// MustGet 读取上下文键值，不存在则 panic；调用方应确保 key 已被中间件写入。
-func (i *IrisContext) MustGet(key string) any {
-	v := i.c.Values().Get(key)
-	if v == nil {
-		panic("iris adapter: key not found: " + key)
-	}
-	return v
-}
 
 // Abort marks the current request as aborted and stops Iris pipeline execution.
 // Abort 标记本次请求已中止，并调用 Iris 的 StopExecution 阻断后续 handler。

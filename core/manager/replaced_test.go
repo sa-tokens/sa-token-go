@@ -18,14 +18,14 @@ func TestReplacedRange_CurrDeviceOnly(t *testing.T) {
 	cfg.ReplacedRange = "CURR_DEVICE"
 	m := NewManager(st, cfg)
 
-	tPC, err := m.Login("u1", "pc")
+	tPC, err := m.Login(t.Context(), "u1", "pc")
 	require.NoError(t, err)
-	tMobile, err := m.Login("u1", "mobile")
+	tMobile, err := m.Login(t.Context(), "u1", "mobile")
 	require.NoError(t, err)
 
-	require.NoError(t, m.Replaced("u1", "pc"))
-	assert.False(t, m.IsLogin(tPC))
-	assert.True(t, m.IsLogin(tMobile))
+	require.NoError(t, m.Replaced(t.Context(), "u1", "pc"))
+	assert.False(t, m.IsLogin(t.Context(), tPC))
+	assert.True(t, m.IsLogin(t.Context(), tMobile))
 }
 
 func TestReplacedRange_AllDevices(t *testing.T) {
@@ -37,12 +37,12 @@ func TestReplacedRange_AllDevices(t *testing.T) {
 	cfg.ReplacedRange = "ALL_DEVICE"
 	m := NewManager(st, cfg)
 
-	t1, err := m.Login("u2", "a")
+	t1, err := m.Login(t.Context(), "u2", "a")
 	require.NoError(t, err)
-	t2, err := m.Login("u2", "b")
+	t2, err := m.Login(t.Context(), "u2", "b")
 	require.NoError(t, err)
 
-	require.NoError(t, m.Replaced("u2", "a"))
-	assert.False(t, m.IsLogin(t1))
-	assert.False(t, m.IsLogin(t2))
+	require.NoError(t, m.Replaced(t.Context(), "u2", "a"))
+	assert.False(t, m.IsLogin(t.Context(), t1))
+	assert.False(t, m.IsLogin(t.Context(), t2))
 }

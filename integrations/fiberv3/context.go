@@ -1,6 +1,7 @@
 package fiberv3
 
 import (
+	"context"
 	"github.com/sa-tokens/sa-token-go/core/adapter"
 	"time"
 )
@@ -18,6 +19,11 @@ type FiberContext struct {
 // NewFiberContext creates a Fiber v3 context adapter | 创建 Fiber v3 上下文适配器
 func NewFiberContext(c fiber.Ctx) adapter.RequestContext {
 	return &FiberContext{c: c}
+}
+
+// Context returns the context of the request | 返回请求的 context
+func (f *FiberContext) Context() context.Context {
+	return f.c.Context()
 }
 
 // GetHeader gets request header | 获取请求头
@@ -74,12 +80,12 @@ func (f *FiberContext) GetPath() string {
 }
 
 // Set sets context value | 设置上下文值
-func (f *FiberContext) Set(key string, value interface{}) {
+func (f *FiberContext) Set(key string, value any) {
 	f.c.Locals(key, value)
 }
 
 // Get gets context value | 获取上下文值
-func (f *FiberContext) Get(key string) (interface{}, bool) {
+func (f *FiberContext) Get(key string) (any, bool) {
 	value := f.c.Locals(key)
 	return value, value != nil
 }
@@ -165,15 +171,6 @@ func (f *FiberContext) GetString(key string) string {
 		return str
 	}
 	return ""
-}
-
-// MustGet implements adapter.RequestContext.
-func (f *FiberContext) MustGet(key string) any {
-	value := f.c.Locals(key)
-	if value == nil {
-		panic("key not found: " + key)
-	}
-	return value
 }
 
 // Abort implements adapter.RequestContext.

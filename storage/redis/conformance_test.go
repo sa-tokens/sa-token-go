@@ -3,7 +3,6 @@ package redis
 import (
 	"os"
 	"testing"
-	"time"
 
 	"github.com/sa-tokens/sa-token-go/core/adapter"
 	"github.com/sa-tokens/sa-token-go/core/adapter/storagetest"
@@ -31,18 +30,12 @@ func newTestStorage(t *testing.T) adapter.Storage {
 	if err != nil {
 		t.Fatalf("NewStorage() = %v, want nil", err)
 	}
-	if closer, ok := s.(interface{ Close() error }); ok {
-		t.Cleanup(func() { _ = closer.Close() })
-	}
+	t.Cleanup(func() { _ = s.Close() })
 	return s
 }
 
-// TestConformance runs the shared driver suite. The quirks below are the
-// places where this driver currently differs from the in-memory one; each of
-// them is a difference the core has to live with until the storage contract is
-// revised.
-// TestConformance 运行驱动通用套件。下面声明的怪癖是本驱动目前与内存驱动不一致的地方，
-// 在存储契约修订之前，核心代码必须同时兼容这两种行为。
+// TestConformance runs the shared driver suite.
+// TestConformance 运行驱动通用套件。
 func TestConformance(t *testing.T) {
 	// One client for the whole suite: the cases run in parallel and isolate
 	// themselves by key prefix.
@@ -50,11 +43,6 @@ func TestConformance(t *testing.T) {
 	s := newTestStorage(t)
 
 	t.Run("suite", func(t *testing.T) {
-		storagetest.Run(t, func(*testing.T) adapter.Storage { return s }, storagetest.Quirks{
-			ExpireMissingKeyNoError: true,
-			ExpireZeroDeletesKey:    true,
-			TTLMissingKeyNoError:    true,
-			TTLSentinelUnit:         time.Nanosecond,
-		})
+		storagetest.Run(t, func(*testing.T) adapter.Storage { return s })
 	})
 }

@@ -1,6 +1,7 @@
 package hertz
 
 import (
+	"context"
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/protocol"
 	"github.com/sa-tokens/sa-token-go/core/adapter"
@@ -8,13 +9,19 @@ import (
 
 // HertzContext Hertz request context adapter | Hertz 请求上下文适配器
 type HertzContext struct {
+	ctx     context.Context // hertz passes it to handlers separately | hertz 把它单独传给处理函数
 	c       *app.RequestContext
 	aborted bool
 }
 
 // NewHertzContext creates a Hertz context adapter | 创建Hertz上下文适配器
-func NewHertzContext(c *app.RequestContext) adapter.RequestContext {
-	return &HertzContext{c: c}
+func NewHertzContext(ctx context.Context, c *app.RequestContext) adapter.RequestContext {
+	return &HertzContext{ctx: ctx, c: c}
+}
+
+// Context returns the context of the request | 返回请求的 context
+func (h *HertzContext) Context() context.Context {
+	return h.ctx
 }
 
 // GetHeader gets request header | 获取请求头
@@ -59,12 +66,12 @@ func (h *HertzContext) GetPath() string {
 }
 
 // Set sets context value | 设置上下文值
-func (h *HertzContext) Set(key string, value interface{}) {
+func (h *HertzContext) Set(key string, value any) {
 	h.c.Set(key, value)
 }
 
 // Get gets context value | 获取上下文值
-func (h *HertzContext) Get(key string) (interface{}, bool) {
+func (h *HertzContext) Get(key string) (any, bool) {
 	return h.c.Get(key)
 }
 
@@ -142,15 +149,6 @@ func (h *HertzContext) GetString(key string) string {
 		return str
 	}
 	return ""
-}
-
-// MustGet implements adapter.RequestContext.
-func (h *HertzContext) MustGet(key string) any {
-	value, exists := h.c.Get(key)
-	if !exists {
-		panic("key not found: " + key)
-	}
-	return value
 }
 
 // Abort implements adapter.RequestContext.

@@ -67,13 +67,13 @@ func TestErrInvalidTokenDataWrap(t *testing.T) {
 func TestErrKickedOutWithToken(t *testing.T) {
 	err := ErrKickedOutWithToken("abc123")
 	assert.True(t, errors.Is(err, ErrKickedOut))
-	assert.Contains(t, err.Error(), "abc123")
+	assert.NotContains(t, err.Error(), "abc123") // no token in messages | 信息中不带 Token
 }
 
 func TestErrTokenReplacedWithToken(t *testing.T) {
 	err := ErrTokenReplacedWithToken("xyz789")
 	assert.True(t, errors.Is(err, ErrTokenReplaced))
-	assert.Contains(t, err.Error(), "xyz789")
+	assert.NotContains(t, err.Error(), "xyz789")
 }
 
 func TestErrFeatureNotSupportedNamed(t *testing.T) {

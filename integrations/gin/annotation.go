@@ -2,247 +2,57 @@ package gin
 
 import (
 	"reflect"
-	"strings"
 
 	ginfw "github.com/gin-gonic/gin"
+
 	"github.com/sa-tokens/sa-token-go/core"
+	"github.com/sa-tokens/sa-token-go/core/httpx"
 	"github.com/sa-tokens/sa-token-go/stputil"
 )
 
-// Annotation tag / field name constants | 注解常量
+// Annotation lists the checks of one handler, see httpx.Annotation.
+// Annotation 描述一个处理器的校验项，见 httpx.Annotation。
+type Annotation = httpx.Annotation
+
+// Annotation tag names | 注解标签名
 const (
-	TagSaCheckLogin      = "sa_check_login"
-	TagSaCheckRole       = "sa_check_role"
-	TagSaCheckPermission = "sa_check_permission"
-	TagSaCheckDisable    = "sa_check_disable"
-	TagSaIgnore          = "sa_ignore"
-	// TagSaMode is the struct-tag key for set combine: mode=AND|OR (alias combine=)
-	// TagSaMode 权限组与角色组组合运算标签键：mode=AND|OR（亦支持 combine=）
-	TagSaMode = "mode"
+	TagSaCheckLogin      = httpx.TagSaCheckLogin
+	TagSaCheckRole       = httpx.TagSaCheckRole
+	TagSaCheckPermission = httpx.TagSaCheckPermission
+	TagSaCheckDisable    = httpx.TagSaCheckDisable
+	TagSaIgnore          = httpx.TagSaIgnore
+	TagSaMode            = httpx.TagSaMode
 )
 
-// Annotation describes decorator checks for a Gin handler.
-// CheckPermission / CheckRole slices use OR within the list;
-// PermissionAndRoleOperation combines the two set-results (empty = independent mode).
-// Annotation 注解结构体：组内为 OR；PermissionAndRoleOperation 描述两组结果之间的关系（空串=独立模式）。
-type Annotation struct {
-	CheckLogin                 bool                            `json:"checkLogin"`
-	CheckRole                  []string                        `json:"checkRole"`
-	CheckPermission            []string                        `json:"checkPermission"`
-	CheckDisable               bool                            `json:"checkDisable"`
-	Ignore                     bool                            `json:"ignore"`
-	PermissionAndRoleOperation core.PermissionAndRoleOperation `json:"permissionAndRoleOperation"`
+// ParseTag parses a comma-separated struct tag | 解析逗号分隔的结构体标签
+func ParseTag(tag string) *Annotation { return httpx.ParseTag(tag) }
+
+// GetHandler wraps a handler with annotation checks against the default Manager.
+// GetHandler 用默认 Manager 为处理器加上注解校验。
+func GetHandler(handler any, annotations ...*Annotation) ginfw.HandlerFunc {
+	return annotationHandler(stputil.GetManager, handler, annotations...)
 }
 
-// ParseTag parses a comma-separated struct tag; supports mode=AND|OR and combine=AND|OR.
-// ParseTag 解析结构体标签；支持 mode=AND|OR 与 combine=AND|OR。
-func ParseTag(tag string) *Annotation {
-	ann := &Annotation{}
-	if tag == "" {
-		return ann
-	}
-	parts := strings.Split(tag, ",")
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		switch {
-		case part == TagSaCheckLogin || part == "login":
-			ann.CheckLogin = true
-		case strings.HasPrefix(part, TagSaCheckRole+"=") || strings.HasPrefix(part, "role="):
-			roles := strings.TrimPrefix(part, TagSaCheckRole+"=")
-			roles = strings.TrimPrefix(roles, "role=")
-			if roles != "" {
-				ann.CheckRole = strings.Split(roles, "|")
-			}
-		case strings.HasPrefix(part, TagSaCheckPermission+"=") || strings.HasPrefix(part, "permission="):
-			perms := strings.TrimPrefix(part, TagSaCheckPermission+"=")
-			perms = strings.TrimPrefix(perms, "permission=")
-			if perms != "" {
-				ann.CheckPermission = strings.Split(perms, "|")
-			}
-		case part == TagSaCheckDisable || part == "disable":
-			ann.CheckDisable = true
-		case part == TagSaIgnore || part == "ignore":
-			ann.Ignore = true
-		case strings.HasPrefix(part, TagSaMode+"=") || strings.HasPrefix(part, "combine="):
-			// Write combine op; invalid values are rejected by Validate | 组间运算写入 Operation；非法值留给 Validate
-			mode := strings.TrimPrefix(part, TagSaMode+"=")
-			mode = strings.TrimPrefix(mode, "combine=")
-			ann.PermissionAndRoleOperation = core.PermissionAndRoleOperation(strings.ToUpper(strings.TrimSpace(mode)))
-		}
-	}
-	return ann
+// GetHandler wraps a handler with annotation checks against the Manager of the
+// plugin, for applications with more than one account system.
+// GetHandler 用插件自己的 Manager 做注解校验，供多账号体系使用。
+func (p *Plugin) GetHandler(handler any, annotations ...*Annotation) ginfw.HandlerFunc {
+	return annotationHandler(func() *core.Manager { return p.manager }, handler, annotations...)
 }
 
-// Validate checks whether the annotation config is self-consistent.
-// Validate 校验注解配置是否自洽。
-// Rules | 规则:
-//   - Ignore alone => valid;
-//   - AND/OR: both permission and role lists required; must not mix with Disable;
-//   - Independent (empty op): Permission+Role together is allowed (both must pass at runtime);
-//     Login / Disable / auth-set count as categories; at most one category.
-func (a *Annotation) Validate() bool {
-	if a == nil {
-		return false
-	}
-	if a.Ignore {
-		return true
-	}
-	op := a.PermissionAndRoleOperation
-	if op != "" {
-		if !op.IsValid() {
-			return false
-		}
-		if len(trimNonEmpty(a.CheckPermission)) == 0 || len(trimNonEmpty(a.CheckRole)) == 0 {
-			return false
-		}
-		if a.CheckDisable {
-			return false
-		}
-		return true
-	}
-	// Independent mode: auth-set counts as 1; Login / Disable each count as 1 | 独立模式计数
-	count := 0
-	if a.CheckLogin {
-		count++
-	}
-	if len(trimNonEmpty(a.CheckPermission)) > 0 || len(trimNonEmpty(a.CheckRole)) > 0 {
-		count++
-	}
-	if a.CheckDisable {
-		count++
-	}
-	return count <= 1
-}
-
-// firstAnnotation returns the first annotation safely | 安全取第一个注解
-func firstAnnotation(annotations []*Annotation) *Annotation {
-	if len(annotations) == 0 {
-		return nil
-	}
-	return annotations[0]
-}
-
-// trimNonEmpty drops blank entries so "|" splits do not create false permissions.
-// trimNonEmpty 去掉空白与空串，避免 "|" 切出空权限误判。
-func trimNonEmpty(items []string) []string {
-	out := make([]string, 0, len(items))
-	for _, s := range items {
-		s = strings.TrimSpace(s)
-		if s != "" {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-// ensureLoggedIn resolves token and confirms login; on failure writes response and Abort.
-// ensureLoggedIn 解析 token 并确认登录；失败时已写响应并 Abort。
-func ensureLoggedIn(c *ginfw.Context) (loginID string, ok bool) {
-	ctx := NewGinContext(c)
-	saCtx := core.NewContext(ctx, stputil.GetManager())
-	token := saCtx.GetTokenValue()
-	if token == "" || !stputil.IsLogin(token) {
-		writeErrorResponse(c, core.NewNotLoginError())
-		c.Abort()
-		return "", false
-	}
-	id, err := stputil.GetLoginID(token)
-	if err != nil {
-		writeErrorResponse(c, err)
-		c.Abort()
-		return "", false
-	}
-	return id, true
-}
-
-// runAnnotationChecks runs disable / permission / role / combine checks.
-// Returns false if an error was already written and the request aborted.
-// runAnnotationChecks 执行封禁 / 权限 / 角色 / 组间组合校验；返回 false 表示已写错误并 Abort。
-//
-// Flow | 流程: Disable? → permOK/roleOK (OR within list) → Operation branch → pass
-func runAnnotationChecks(c *ginfw.Context, loginID string, ann *Annotation) bool {
-	if ann == nil {
-		return true
-	}
-	if ann.CheckDisable && stputil.IsDisable(loginID) {
-		writeErrorResponse(c, core.NewAccountDisabledError(loginID))
-		c.Abort()
-		return false
-	}
-
-	perms := trimNonEmpty(ann.CheckPermission)
-	roles := trimNonEmpty(ann.CheckRole)
-	permOK := true
-	roleOK := true
-	if len(perms) > 0 {
-		permOK = stputil.HasPermissionsOr(loginID, perms)
-	}
-	if len(roles) > 0 {
-		roleOK = stputil.HasRolesOr(loginID, roles)
-	}
-
-	op := ann.PermissionAndRoleOperation
-	switch {
-	case op == core.PermissionAndRoleOperationAND:
-		// Both lists required; both set-results must be true | 双边非空且双真
-		if len(perms) == 0 || len(roles) == 0 {
-			writeErrorResponse(c, core.NewInvalidAnnotationError("AND requires both permissions and roles"))
-			c.Abort()
-			return false
-		}
-		if !(permOK && roleOK) {
-			writeErrorResponse(c, core.NewPermissionRoleCombineError("AND", perms, roles))
-			c.Abort()
-			return false
-		}
-	case op == core.PermissionAndRoleOperationOR:
-		// Both lists required; either set-result may be true | 双边非空且一真
-		if len(perms) == 0 || len(roles) == 0 {
-			writeErrorResponse(c, core.NewInvalidAnnotationError("OR requires both permissions and roles"))
-			c.Abort()
-			return false
-		}
-		if !(permOK || roleOK) {
-			writeErrorResponse(c, core.NewPermissionRoleCombineError("OR", perms, roles))
-			c.Abort()
-			return false
-		}
-	default:
-		// Independent mode (invalid op falls here): each configured list must pass
-		// 独立模式（含非法 op 兜底）：有列表则必须通过
-		if len(perms) > 0 && !permOK {
-			writeErrorResponse(c, core.NewPermissionDeniedError(strings.Join(perms, ",")))
-			c.Abort()
-			return false
-		}
-		if len(roles) > 0 && !roleOK {
-			writeErrorResponse(c, core.NewRoleDeniedError(strings.Join(roles, ",")))
-			c.Abort()
-			return false
-		}
-	}
-	return true
-}
-
-// GetHandler wraps a handler with annotation checks (Ignore / login / auth).
-// GetHandler 获取带注解的处理器。
-func GetHandler(handler interface{}, annotations ...*Annotation) ginfw.HandlerFunc {
+// annotationHandler builds the handler; manager is resolved per request, so the
+// default Manager may be installed after the routes.
+// annotationHandler 构造处理器；manager 在每次请求时取值，默认 Manager 可以晚于路由注册安装。
+func annotationHandler(manager func() *core.Manager, handler any, annotations ...*Annotation) ginfw.HandlerFunc {
+	ann := firstAnnotation(annotations)
 	return func(c *ginfw.Context) {
-		ann := firstAnnotation(annotations)
-		if ann != nil && ann.Ignore {
-			if callHandler(handler, c) {
-				return
-			}
-			c.Next()
+		d := httpx.Check(NewGinContext(c), manager(), ann)
+		if !d.Allow {
+			writeDecision(c, d)
+			c.Abort()
 			return
 		}
-		loginID, ok := ensureLoggedIn(c)
-		if !ok {
-			return
-		}
-		if !runAnnotationChecks(c, loginID, ann) {
-			return
-		}
+		c.Request = c.Request.WithContext(stputil.NewContext(c.Request.Context(), d.LoginID))
 		if callHandler(handler, c) {
 			return
 		}
@@ -250,9 +60,17 @@ func GetHandler(handler interface{}, annotations ...*Annotation) ginfw.HandlerFu
 	}
 }
 
+// firstAnnotation returns the first annotation, or nil | 返回第一个注解，没有则为 nil
+func firstAnnotation(annotations []*Annotation) *Annotation {
+	if len(annotations) == 0 {
+		return nil
+	}
+	return annotations[0]
+}
+
 // callHandler invokes handler if it is a Gin handler func; returns whether it ran.
 // callHandler 若 handler 可调用则执行并返回 true。
-func callHandler(handler interface{}, c *ginfw.Context) bool {
+func callHandler(handler any, c *ginfw.Context) bool {
 	if handler == nil {
 		return false
 	}
@@ -343,12 +161,12 @@ func WithAnnotation(ann *Annotation) ginfw.HandlerFunc {
 
 // ProcessStructAnnotations processes annotations on struct tags (legacy stub behavior kept).
 // ProcessStructAnnotations 处理结构体注解（保持原行为）。
-func ProcessStructAnnotations(handler interface{}) ginfw.HandlerFunc {
+func ProcessStructAnnotations(handler any) ginfw.HandlerFunc {
 	handlerValue := reflect.ValueOf(handler)
 	handlerType := reflect.TypeOf(handler)
 
 	methodName := "unknown"
-	if handlerType.Kind() == reflect.Ptr {
+	if handlerType.Kind() == reflect.Pointer {
 		handlerType = handlerType.Elem()
 	}
 	if handlerType.Kind() == reflect.Struct {
@@ -368,12 +186,12 @@ func parseMethodAnnotation(t reflect.Type, methodName string) *Annotation {
 
 // HandlerWithAnnotations wraps a handler with annotations | 带注解的处理器包装器
 type HandlerWithAnnotations struct {
-	Handler     interface{}
+	Handler     any
 	Annotations []*Annotation
 }
 
 // NewHandlerWithAnnotations creates a wrapped handler | 创建带注解的处理器
-func NewHandlerWithAnnotations(handler interface{}, annotations ...*Annotation) *HandlerWithAnnotations {
+func NewHandlerWithAnnotations(handler any, annotations ...*Annotation) *HandlerWithAnnotations {
 	return &HandlerWithAnnotations{
 		Handler:     handler,
 		Annotations: annotations,
@@ -385,22 +203,7 @@ func (h *HandlerWithAnnotations) ToGinHandler() ginfw.HandlerFunc {
 	return GetHandler(h.Handler, h.Annotations...)
 }
 
-// Middleware is the middleware form sharing ensureLoggedIn + runAnnotationChecks with GetHandler.
-// Middleware 中间件版本（与 GetHandler 共用校验逻辑，仅末尾 Next）。
+// Middleware is the middleware form of GetHandler | GetHandler 的中间件形式
 func Middleware(annotations ...*Annotation) ginfw.HandlerFunc {
-	return func(c *ginfw.Context) {
-		ann := firstAnnotation(annotations)
-		if ann != nil && ann.Ignore {
-			c.Next()
-			return
-		}
-		loginID, ok := ensureLoggedIn(c)
-		if !ok {
-			return
-		}
-		if !runAnnotationChecks(c, loginID, ann) {
-			return
-		}
-		c.Next()
-	}
+	return GetHandler(nil, annotations...)
 }

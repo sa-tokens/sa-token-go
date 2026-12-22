@@ -1,15 +1,16 @@
 func (*MultiStpLogic) Get(loginType string) (*StpLogic, bool)
 func (*MultiStpLogic) GetLoginIDByType(loginType string, tokenValue string) (string, error)
 func (*MultiStpLogic) GetOrCreate(loginType string, mgr *manager.Manager) *StpLogic
-func (*MultiStpLogic) GetTokenValueByType(loginType string, loginID interface{}, device ...string) (string, error)
+func (*MultiStpLogic) GetTokenValueByType(loginType string, loginID any, device ...string) (string, error)
 func (*MultiStpLogic) IsLoginByType(loginType string, tokenValue string) bool
 func (*MultiStpLogic) ListTypes() []string
-func (*MultiStpLogic) LoginByType(loginType string, loginID interface{}, device ...string) (string, error)
-func (*MultiStpLogic) LogoutByType(loginType string, loginID interface{}, device ...string) error
+func (*MultiStpLogic) LoginByType(loginType string, loginID any, device ...string) (string, error)
+func (*MultiStpLogic) LogoutByType(loginType string, loginID any, device ...string) error
 func (*MultiStpLogic) Register(loginType string, logic *StpLogic)
+func (*StpLogic) AddTrustDeviceID(loginID string, deviceID string) error
 func (*StpLogic) CheckActiveTimeout(tokenValue string) error
 func (*StpLogic) CheckDisable(tokenValue string) error
-func (*StpLogic) CheckDisableLevel(loginID interface{}, service string, level int) error
+func (*StpLogic) CheckDisableLevel(loginID string, service string, level int) error
 func (*StpLogic) CheckLogin(tokenValue string) error
 func (*StpLogic) CheckPermission(tokenValue string, permission string) error
 func (*StpLogic) CheckPermissionAnd(tokenValue string, permissions []string) error
@@ -17,25 +18,25 @@ func (*StpLogic) CheckPermissionOr(tokenValue string, permissions []string) erro
 func (*StpLogic) CheckRole(tokenValue string, role string) error
 func (*StpLogic) CheckRoleAnd(tokenValue string, roles []string) error
 func (*StpLogic) CheckRoleOr(tokenValue string, roles []string) error
-func (*StpLogic) CheckSafe(tokenValue, service string) error
+func (*StpLogic) CheckSafe(tokenValue string, service string) error
 func (*StpLogic) CheckSameToken(tokenValue string) error
 func (*StpLogic) CloseManager()
-func (*StpLogic) CloseSafe(tokenValue, service string) error
-func (*StpLogic) CreateApiKey(loginID, title string, expireSeconds int64, extra string) (*security.ApiKeyInfo, error)
+func (*StpLogic) CloseSafe(tokenValue string, service string) error
+func (*StpLogic) CreateApiKey(loginID string, title string, expireSeconds int64, extra string) (*security.ApiKeyInfo, error)
 func (*StpLogic) CreateTempToken(loginID string, expireSeconds int64, extra string) (*security.TempTokenInfo, error)
 func (*StpLogic) DeleteApiKey(key string) error
-func (*StpLogic) DeleteSession(loginID interface{}) error
+func (*StpLogic) DeleteSession(loginID string) error
 func (*StpLogic) DeleteTempToken(token string) error
 func (*StpLogic) DeleteTokenSession(tokenValue string) error
-func (*StpLogic) Disable(loginID interface{}, duration time.Duration) error
+func (*StpLogic) Disable(loginID string, duration time.Duration) error
 func (*StpLogic) DisableApiKey(key string) error
-func (*StpLogic) DisableLevel(loginID interface{}, service string, level int, duration time.Duration) error
+func (*StpLogic) DisableLevel(loginID string, service string, level int, duration time.Duration) error
 func (*StpLogic) EnableApiKey(key string) error
 func (*StpLogic) GenerateNonce() (string, error)
-func (*StpLogic) GetAnonTokenSession(currentToken string, ctx adapter.RequestContext) (*session.Session, error)
+func (*StpLogic) GetAnonTokenSession(currentToken string, rc adapter.RequestContext) (*session.Session, error)
 func (*StpLogic) GetApiKeyInfo(key string) (*security.ApiKeyInfo, error)
-func (*StpLogic) GetDisableLevel(loginID interface{}, service string) int
-func (*StpLogic) GetDisableTime(loginID interface{}) (int64, error)
+func (*StpLogic) GetDisableLevel(loginID string, service string) int
+func (*StpLogic) GetDisableTime(loginID string) (int64, error)
 func (*StpLogic) GetLoginDeviceID(tokenValue string) (string, error)
 func (*StpLogic) GetLoginDeviceType(tokenValue string) (string, error)
 func (*StpLogic) GetLoginID(tokenValue string) (string, error)
@@ -43,18 +44,18 @@ func (*StpLogic) GetLoginIDNotCheck(tokenValue string) (string, error)
 func (*StpLogic) GetManager() *manager.Manager
 func (*StpLogic) GetOAuth2Server() *oauth2.OAuth2Server
 func (*StpLogic) GetPermissionList(tokenValue string) ([]string, error)
-func (*StpLogic) GetPermissions(loginID interface{}) ([]string, error)
+func (*StpLogic) GetPermissions(loginID string) ([]string, error)
 func (*StpLogic) GetRoleList(tokenValue string) ([]string, error)
-func (*StpLogic) GetRoles(loginID interface{}) ([]string, error)
-func (*StpLogic) GetSafeTime(tokenValue, service string) (int64, error)
+func (*StpLogic) GetRoles(loginID string) ([]string, error)
+func (*StpLogic) GetSafeTime(tokenValue string, service string) (int64, error)
 func (*StpLogic) GetSameToken() (string, error)
-func (*StpLogic) GetSession(loginID interface{}) (*session.Session, error)
+func (*StpLogic) GetSession(loginID string) (*session.Session, error)
 func (*StpLogic) GetSessionByToken(tokenValue string) (*session.Session, error)
-func (*StpLogic) GetSessionCount(loginID interface{}) (int, error)
-func (*StpLogic) GetSessionTimeout(loginID interface{}) (int64, error)
+func (*StpLogic) GetSessionCount(loginID string) (int, error)
+func (*StpLogic) GetSessionTimeout(loginID string) (int64, error)
 func (*StpLogic) GetTempTokenInfo(token string) (*security.TempTokenInfo, error)
 func (*StpLogic) GetTerminalInfo(tokenValue string) (*manager.TokenInfo, error)
-func (*StpLogic) GetTerminalListByLoginID(loginID interface{}, device ...string) ([]string, error)
+func (*StpLogic) GetTerminalListByLoginID(loginID string, device ...string) ([]string, error)
 func (*StpLogic) GetTokenInfo(tokenValue string) (*manager.TokenInfo, error)
 func (*StpLogic) GetTokenLastActiveTime(tokenValue string) (int64, error)
 func (*StpLogic) GetTokenSession(tokenValue string) (*session.Session, error)
@@ -62,55 +63,57 @@ func (*StpLogic) GetTokenSessionOrCreate(tokenValue string) (*session.Session, e
 func (*StpLogic) GetTokenSessionTimeout(tokenValue string) (int64, error)
 func (*StpLogic) GetTokenTag(tokenValue string) (string, error)
 func (*StpLogic) GetTokenTimeout(tokenValue string) (int64, error)
-func (*StpLogic) GetTokenValue(loginID interface{}, device ...string) (string, error)
-func (*StpLogic) GetTokenValueByLoginID(loginID interface{}, device ...string) (string, error)
-func (*StpLogic) GetTokenValueList(loginID interface{}) ([]string, error)
-func (*StpLogic) HasPermission(loginID interface{}, permission string) bool
-func (*StpLogic) HasPermissionsAnd(loginID interface{}, permissions []string) bool
-func (*StpLogic) HasPermissionsOr(loginID interface{}, permissions []string) bool
-func (*StpLogic) HasRole(loginID interface{}, role string) bool
-func (*StpLogic) HasRolesAnd(loginID interface{}, roles []string) bool
-func (*StpLogic) HasRolesOr(loginID interface{}, roles []string) bool
-func (*StpLogic) IsDisable(loginID interface{}) bool
-func (*StpLogic) IsDisableLevel(loginID interface{}, service string, level int) bool
+func (*StpLogic) GetTokenValue(loginID string, device ...string) (string, error)
+func (*StpLogic) GetTokenValueByLoginID(loginID string, device ...string) (string, error)
+func (*StpLogic) GetTokenValueList(loginID string) ([]string, error)
+func (*StpLogic) HasPermission(loginID string, permission string) bool
+func (*StpLogic) HasPermissionsAnd(loginID string, permissions []string) bool
+func (*StpLogic) HasPermissionsOr(loginID string, permissions []string) bool
+func (*StpLogic) HasRole(loginID string, role string) bool
+func (*StpLogic) HasRolesAnd(loginID string, roles []string) bool
+func (*StpLogic) HasRolesOr(loginID string, roles []string) bool
+func (*StpLogic) IsDisable(loginID string) bool
+func (*StpLogic) IsDisableLevel(loginID string, service string, level int) bool
 func (*StpLogic) IsLogin(tokenValue string) bool
 func (*StpLogic) IsRememberMeLogin(tokenValue string) (bool, error)
-func (*StpLogic) IsSafe(tokenValue, service string) bool
+func (*StpLogic) IsSafe(tokenValue string, service string) bool
 func (*StpLogic) IsSameTokenValid(tokenValue string) bool
-func (*StpLogic) IsTrustDeviceID(loginID interface{}, deviceID string) bool
-func (*StpLogic) Kickout(loginID interface{}, device ...string) error
+func (*StpLogic) IsTrustDeviceID(loginID string, deviceID string) bool
+func (*StpLogic) Kickout(loginID string, device ...string) error
 func (*StpLogic) KickoutByToken(tokenValue string) error
-func (*StpLogic) Login(loginID interface{}, device ...string) (string, error)
-func (*StpLogic) LoginByToken(loginID interface{}, tokenValue string, device ...string) error
-func (*StpLogic) LoginRememberMe(loginID interface{}, device ...string) (string, error)
-func (*StpLogic) LoginWithRefreshToken(loginID interface{}, device ...string) (*security.RefreshTokenInfo, error)
-func (*StpLogic) Logout(loginID interface{}, device ...string) error
+func (*StpLogic) Login(loginID string, device ...string) (string, error)
+func (*StpLogic) LoginByToken(loginID string, tokenValue string, device ...string) error
+func (*StpLogic) LoginRememberMe(loginID string, device ...string) (string, error)
+func (*StpLogic) LoginWithRefreshToken(loginID string, device ...string) (*security.RefreshTokenInfo, error)
+func (*StpLogic) Logout(loginID string, device ...string) error
 func (*StpLogic) LogoutByToken(tokenValue string) error
-func (*StpLogic) OpenSafe(tokenValue, service string, safeTime int64) error
+func (*StpLogic) OpenSafe(tokenValue string, service string, safeTime int64) error
 func (*StpLogic) RefreshAccessToken(refreshToken string) (*security.RefreshTokenInfo, error)
 func (*StpLogic) RefreshSameToken() (string, error)
-func (*StpLogic) RenewTimeout(tokenValue string, sec int64) error
-func (*StpLogic) Replaced(loginID interface{}, device ...string) error
+func (*StpLogic) RenewTimeout(tokenValue string, seconds int64) error
+func (*StpLogic) Replaced(loginID string, device ...string) error
 func (*StpLogic) ReplacedByToken(tokenValue string) error
 func (*StpLogic) RevokeRefreshToken(refreshToken string) error
-func (*StpLogic) SearchSessionID(keyword string, start, size int, asc bool) ([]string, error)
-func (*StpLogic) SearchTokenSessionID(keyword string, start, size int, asc bool) ([]string, error)
-func (*StpLogic) SearchTokenValue(keyword string, start, size int, asc bool) ([]string, error)
-func (*StpLogic) SetManager(manager *manager.Manager)
-func (*StpLogic) SetPermissions(loginID interface{}, permissions []string) error
-func (*StpLogic) SetRoles(loginID interface{}, roles []string) error
-func (*StpLogic) SetTokenTag(tokenValue, tag string) error
+func (*StpLogic) SearchSessionID(keyword string, start int, size int, asc bool) ([]string, error)
+func (*StpLogic) SearchTokenSessionID(keyword string, start int, size int, asc bool) ([]string, error)
+func (*StpLogic) SearchTokenValue(keyword string, start int, size int, asc bool) ([]string, error)
+func (*StpLogic) SetManager(mgr *manager.Manager)
+func (*StpLogic) SetPermissions(loginID string, permissions []string) error
+func (*StpLogic) SetRoles(loginID string, roles []string) error
+func (*StpLogic) SetTokenTag(tokenValue string, tag string) error
 func (*StpLogic) Sign(params map[string]string, secret string) string
-func (*StpLogic) Untie(loginID interface{}) error
-func (*StpLogic) UntieDisable(loginID interface{}, services ...string) error
+func (*StpLogic) Untie(loginID string) error
+func (*StpLogic) UntieDisable(loginID string, services ...string) error
 func (*StpLogic) UpdateLastActiveToNow(tokenValue string) error
 func (*StpLogic) VerifyApiKey(key string) (*security.ApiKeyInfo, error)
 func (*StpLogic) VerifyNonce(nonce string) bool
-func (*StpLogic) VerifySign(params map[string]string, secret, timestamp, nonce, signature string, maxAgeSeconds int64) error
+func (*StpLogic) VerifySign(params map[string]string, secret string, timestamp string, nonce string, signature string, maxAgeSeconds int64) error
 func (*StpLogic) VerifyTempToken(token string) (*security.TempTokenInfo, error)
+func (*StpLogic) WithContext(ctx context.Context) *StpLogic
+func AddTrustDeviceID[T LoginID](loginID T, deviceID string) error
 func CheckActiveTimeout(tokenValue string) error
 func CheckDisable(tokenValue string) error
-func CheckDisableLevel(loginID interface{}, service string, level int) error
+func CheckDisableLevel[T LoginID](loginID T, service string, level int) error
 func CheckLogin(tokenValue string) error
 func CheckPermission(tokenValue string, permission string) error
 func CheckPermissionAnd(tokenValue string, permissions []string) error
@@ -118,25 +121,26 @@ func CheckPermissionOr(tokenValue string, permissions []string) error
 func CheckRole(tokenValue string, role string) error
 func CheckRoleAnd(tokenValue string, roles []string) error
 func CheckRoleOr(tokenValue string, roles []string) error
-func CheckSafe(tokenValue, service string) error
+func CheckSafe(tokenValue string, service string) error
 func CheckSameToken(tokenValue string) error
 func CloseManager()
-func CloseSafe(tokenValue, service string) error
-func CreateApiKey(loginID, title string, expireSeconds int64, extra string) (*security.ApiKeyInfo, error)
-func CreateTempToken(loginID string, expireSeconds int64, extra string) (*security.TempTokenInfo, error)
+func CloseSafe(tokenValue string, service string) error
+func CreateApiKey[T LoginID](loginID T, title string, expireSeconds int64, extra string) (*security.ApiKeyInfo, error)
+func CreateTempToken[T LoginID](loginID T, expireSeconds int64, extra string) (*security.TempTokenInfo, error)
 func DeleteApiKey(key string) error
-func DeleteSession(loginID interface{}) error
+func DeleteSession[T LoginID](loginID T) error
 func DeleteTempToken(token string) error
 func DeleteTokenSession(tokenValue string) error
-func Disable(loginID interface{}, duration time.Duration) error
 func DisableApiKey(key string) error
-func DisableLevel(loginID interface{}, service string, level int, duration time.Duration) error
+func DisableLevel[T LoginID](loginID T, service string, level int, duration time.Duration) error
+func Disable[T LoginID](loginID T, duration time.Duration) error
 func EnableApiKey(key string) error
+func FromContext(ctx context.Context) (string, bool)
 func GenerateNonce() (string, error)
-func GetAnonTokenSession(currentToken string, ctx adapter.RequestContext) (*session.Session, error)
+func GetAnonTokenSession(currentToken string, rc adapter.RequestContext) (*session.Session, error)
 func GetApiKeyInfo(key string) (*security.ApiKeyInfo, error)
-func GetDisableLevel(loginID interface{}, service string) int
-func GetDisableTime(loginID interface{}) (int64, error)
+func GetDisableLevel[T LoginID](loginID T, service string) int
+func GetDisableTime[T LoginID](loginID T) (int64, error)
 func GetLoginDeviceID(tokenValue string) (string, error)
 func GetLoginDeviceType(tokenValue string) (string, error)
 func GetLoginID(tokenValue string) (string, error)
@@ -145,21 +149,21 @@ func GetLoginIDNotCheck(tokenValue string) (string, error)
 func GetManager() *manager.Manager
 func GetOAuth2Server() *oauth2.OAuth2Server
 func GetPermissionList(tokenValue string) ([]string, error)
-func GetPermissions(loginID interface{}) ([]string, error)
+func GetPermissions[T LoginID](loginID T) ([]string, error)
 func GetRoleList(tokenValue string) ([]string, error)
-func GetRoles(loginID interface{}) ([]string, error)
-func GetSafeTime(tokenValue, service string) (int64, error)
+func GetRoles[T LoginID](loginID T) ([]string, error)
+func GetSafeTime(tokenValue string, service string) (int64, error)
 func GetSameToken() (string, error)
-func GetSession(loginID interface{}) (*session.Session, error)
 func GetSessionByToken(tokenValue string) (*session.Session, error)
-func GetSessionCount(loginID interface{}) (int, error)
-func GetSessionTimeout(loginID interface{}) (int64, error)
+func GetSessionCount[T LoginID](loginID T) (int, error)
+func GetSessionTimeout[T LoginID](loginID T) (int64, error)
+func GetSession[T LoginID](loginID T) (*session.Session, error)
 func GetStpInterface() StpInterface
 func GetStpLogic() *StpLogic
 func GetSwitchLoginID(ctx context.Context) string
 func GetTempTokenInfo(token string) (*security.TempTokenInfo, error)
 func GetTerminalInfo(tokenValue string) (*manager.TokenInfo, error)
-func GetTerminalListByLoginID(loginID interface{}, device ...string) ([]string, error)
+func GetTerminalListByLoginID[T LoginID](loginID T, device ...string) ([]string, error)
 func GetTokenInfo(tokenValue string) (*manager.TokenInfo, error)
 func GetTokenInfoFromCtx(ctx context.Context) (*manager.TokenInfo, error)
 func GetTokenLastActiveTime(tokenValue string) (int64, error)
@@ -168,63 +172,68 @@ func GetTokenSessionOrCreate(tokenValue string) (*session.Session, error)
 func GetTokenSessionTimeout(tokenValue string) (int64, error)
 func GetTokenTag(tokenValue string) (string, error)
 func GetTokenTimeout(tokenValue string) (int64, error)
-func GetTokenValue(loginID interface{}, device ...string) (string, error)
-func GetTokenValueByLoginID(loginID interface{}, device ...string) (string, error)
+func GetTokenValueByLoginID[T LoginID](loginID T, device ...string) (string, error)
 func GetTokenValueFromCtx(ctx context.Context) string
-func GetTokenValueList(loginID interface{}) ([]string, error)
-func HasPermission(loginID interface{}, permission string) bool
-func HasPermissionsAnd(loginID interface{}, permissions []string) bool
-func HasPermissionsOr(loginID interface{}, permissions []string) bool
-func HasRole(loginID interface{}, role string) bool
-func HasRolesAnd(loginID interface{}, roles []string) bool
-func HasRolesOr(loginID interface{}, roles []string) bool
-func IsDisable(loginID interface{}) bool
-func IsDisableLevel(loginID interface{}, service string, level int) bool
+func GetTokenValueList[T LoginID](loginID T) ([]string, error)
+func GetTokenValue[T LoginID](loginID T, device ...string) (string, error)
+func HasPermission[T LoginID](loginID T, permission string) bool
+func HasPermissionsAnd[T LoginID](loginID T, permissions []string) bool
+func HasPermissionsOr[T LoginID](loginID T, permissions []string) bool
+func HasRole[T LoginID](loginID T, role string) bool
+func HasRolesAnd[T LoginID](loginID T, roles []string) bool
+func HasRolesOr[T LoginID](loginID T, roles []string) bool
+func IsDisableLevel[T LoginID](loginID T, service string, level int) bool
+func IsDisable[T LoginID](loginID T) bool
 func IsLogin(tokenValue string) bool
 func IsRememberMeLogin(tokenValue string) (bool, error)
-func IsSafe(tokenValue, service string) bool
+func IsSafe(tokenValue string, service string) bool
 func IsSameTokenValid(tokenValue string) bool
 func IsSwitch(ctx context.Context) bool
-func IsTrustDeviceID(loginID interface{}, deviceID string) bool
-func Kickout(loginID interface{}, device ...string) error
+func IsTrustDeviceID[T LoginID](loginID T, deviceID string) bool
 func KickoutByToken(tokenValue string) error
-func Login(loginID interface{}, device ...string) (string, error)
-func LoginByToken(loginID interface{}, tokenValue string, device ...string) error
-func LoginRememberMe(loginID interface{}, device ...string) (string, error)
-func LoginWithRefreshToken(loginID interface{}, device ...string) (*security.RefreshTokenInfo, error)
-func Logout(loginID interface{}, device ...string) error
+func Kickout[T LoginID](loginID T, device ...string) error
+func LoginByToken[T LoginID](loginID T, tokenValue string, device ...string) error
+func LoginRememberMe[T LoginID](loginID T, device ...string) (string, error)
+func LoginWithRefreshToken[T LoginID](loginID T, device ...string) (*security.RefreshTokenInfo, error)
+func Login[T LoginID](loginID T, device ...string) (string, error)
 func LogoutByToken(tokenValue string) error
-func NewMultiStpLogic(storage adapter.Storage) *MultiStpLogic
-func NewStpLogic(mrg *manager.Manager) *StpLogic
-func OpenSafe(tokenValue, service string, safeTime int64) error
+func Logout[T LoginID](loginID T, device ...string) error
+func NewContext(ctx context.Context, loginID string) context.Context
+func NewMultiStpLogic(_ adapter.Storage) *MultiStpLogic
+func NewStpLogic(mgr *manager.Manager) *StpLogic
+func OpenSafe(tokenValue string, service string, safeTime int64) error
 func RefreshAccessToken(refreshToken string) (*security.RefreshTokenInfo, error)
 func RefreshSameToken() (string, error)
-func RenewTimeout(tokenValue string, sec int64) error
-func Replaced(loginID interface{}, device ...string) error
+func Register(loginType string, mgr *manager.Manager)
+func RenewTimeout(tokenValue string, seconds int64) error
 func ReplacedByToken(tokenValue string) error
+func Replaced[T LoginID](loginID T, device ...string) error
 func RevokeRefreshToken(refreshToken string) error
-func SearchSessionID(keyword string, start, size int, asc bool) ([]string, error)
-func SearchTokenSessionID(keyword string, start, size int, asc bool) ([]string, error)
-func SearchTokenValue(keyword string, start, size int, asc bool) ([]string, error)
+func SearchSessionID(keyword string, start int, size int, asc bool) ([]string, error)
+func SearchTokenSessionID(keyword string, start int, size int, asc bool) ([]string, error)
+func SearchTokenValue(keyword string, start int, size int, asc bool) ([]string, error)
 func SetManager(mgr *manager.Manager)
-func SetPermissions(loginID interface{}, permissions []string) error
-func SetRoles(loginID interface{}, roles []string) error
+func SetPermissions[T LoginID](loginID T, permissions []string) error
+func SetRoles[T LoginID](loginID T, roles []string) error
 func SetStpInterface(impl StpInterface)
 func SetStpLogic(logic *StpLogic)
-func SetTokenTag(tokenValue, tag string) error
+func SetTokenTag(tokenValue string, tag string) error
 func SetTokenValueToCtx(parent context.Context, token string) context.Context
 func Sign(params map[string]string, secret string) string
-func SwitchTo(parent context.Context, loginID interface{}) context.Context
-func SwitchToFunc(parent context.Context, loginID interface{}, fn func(ctx context.Context) error) error
-func Untie(loginID interface{}) error
-func UntieDisable(loginID interface{}, services ...string) error
+func SwitchToFunc[T LoginID](parent context.Context, loginID T, fn func(ctx context.Context) error) error
+func SwitchTo[T LoginID](parent context.Context, loginID T) context.Context
+func Type(loginType string) *StpLogic
+func UntieDisable[T LoginID](loginID T, services ...string) error
+func Untie[T LoginID](loginID T) error
 func UpdateLastActiveToNow(tokenValue string) error
 func VerifyApiKey(key string) (*security.ApiKeyInfo, error)
 func VerifyNonce(nonce string) bool
-func VerifySign(params map[string]string, secret, timestamp, nonce, signature string, maxAgeSeconds int64) error
+func VerifySign(params map[string]string, secret string, timestamp string, nonce string, signature string, maxAgeSeconds int64) error
 func VerifyTempToken(token string) (*security.TempTokenInfo, error)
+func WithContext(ctx context.Context) *StpLogic
 type ApiKeyInfo alias-or-named
 type DefaultStpInterface alias-or-named
+type LoginID interface
 type MultiStpLogic struct
 type SameTokenTemplate alias-or-named
 type StpInterface alias-or-named

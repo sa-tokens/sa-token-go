@@ -11,12 +11,12 @@ type PasswordHandler struct{}
 func (PasswordHandler) Type() string { return "password" }
 
 // Authorize validates client and issues access token | 校验客户端并颁发 access_token
-func (PasswordHandler) Authorize(ctx adapter.RequestContext, deps Deps) (*Result, error) {
-	clientID := ctx.GetPostForm("client_id")
-	clientSecret := ctx.GetPostForm("client_secret")
-	username := ctx.GetPostForm("username")
-	password := ctx.GetPostForm("password")
-	scope := ctx.GetPostForm("scope")
+func (PasswordHandler) Authorize(rc adapter.RequestContext, deps Deps) (*Result, error) {
+	clientID := rc.GetPostForm("client_id")
+	clientSecret := rc.GetPostForm("client_secret")
+	username := rc.GetPostForm("username")
+	password := rc.GetPostForm("password")
+	scope := rc.GetPostForm("scope")
 	if clientID == "" || username == "" || password == "" {
 		return nil, errs.ErrOAuth2ParamMissing("client_id/username/password")
 	}
@@ -39,7 +39,7 @@ func (PasswordHandler) Authorize(ctx adapter.RequestContext, deps Deps) (*Result
 			return nil, err
 		}
 	}
-	tok, err := deps.Server.IssueAccessToken(loginID, clientID, scopes)
+	tok, err := deps.Server.IssueAccessToken(rc.Context(), loginID, clientID, scopes)
 	if err != nil {
 		return nil, err
 	}

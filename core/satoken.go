@@ -1,6 +1,7 @@
 package core
 
 import (
+	stdcontext "context"
 	"time"
 
 	"github.com/sa-tokens/sa-token-go/core/adapter"
@@ -83,6 +84,9 @@ type (
 type (
 	Storage        = adapter.Storage
 	RequestContext = adapter.RequestContext
+	TokenSource    = adapter.TokenSource
+	FormReader     = adapter.FormReader
+	ValueSetter    = adapter.ValueSetter
 )
 
 // Event related types | 事件相关类型
@@ -175,6 +179,21 @@ func DefaultConfig() *Config {
 	return config.DefaultConfig()
 }
 
+// Option configures New | New 的选项
+type Option = manager.Option
+
+// New builds a Manager and validates its configuration | 创建 Manager 并校验配置
+func New(storage Storage, opts ...Option) (*Manager, error) {
+	return manager.New(storage, opts...)
+}
+
+// Options of New | New 的选项函数
+var (
+	WithConfig       = manager.WithConfig
+	WithStpInterface = manager.WithStpInterface
+	WithLogger       = manager.WithLogger
+)
+
 // NewManager Creates a new authentication manager | 创建新的认证管理器
 func NewManager(storage Storage, cfg *Config) *Manager {
 	return manager.NewManager(storage, cfg)
@@ -191,8 +210,8 @@ func NewSession(id string, storage Storage, prefix string) *Session {
 }
 
 // LoadSession Loads an existing session | 加载已存在的Session
-func LoadSession(id string, storage Storage, prefix string) (*Session, error) {
-	return session.Load(id, storage, prefix)
+func LoadSession(ctx stdcontext.Context, id string, storage Storage, prefix string) (*Session, error) {
+	return session.Load(ctx, id, storage, prefix)
 }
 
 // NewTokenGenerator Creates a new token generator | 创建新的Token生成器

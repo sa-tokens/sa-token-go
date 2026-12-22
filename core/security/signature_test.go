@@ -1,6 +1,7 @@
 package security
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -37,7 +38,7 @@ func TestSignTemplate_VerifySign_Valid(t *testing.T) {
 	st := NewSignTemplate(storage, "test:", 5*time.Minute)
 
 	secret := "mysecret"
-	timestamp := "1700000000"
+	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
 	nonce := "abc123"
 
 	params := map[string]string{
@@ -54,7 +55,7 @@ func TestSignTemplate_VerifySign_Valid(t *testing.T) {
 	}
 	sig := st.Sign(signParams, secret)
 
-	err := st.VerifySign(params, secret, timestamp, nonce, sig, 0)
+	err := st.VerifySign(t.Context(), params, secret, timestamp, nonce, sig, 0)
 	require.NoError(t, err)
 }
 
@@ -64,7 +65,8 @@ func TestSignTemplate_VerifySign_InvalidSignature(t *testing.T) {
 
 	params := map[string]string{"name": "test"}
 
-	err := st.VerifySign(params, "secret", "1700000000", "nonce123", "badsignature", 0)
+	now := strconv.FormatInt(time.Now().Unix(), 10)
+	err := st.VerifySign(t.Context(), params, "secret", now, "nonce123", "badsignature", 0)
 	assert.ErrorIs(t, err, errs.ErrSignatureInvalid)
 }
 
@@ -84,7 +86,7 @@ func TestSignTemplate_VerifySign_ExpiredTimestamp(t *testing.T) {
 	}
 	sig := st.Sign(signParams, secret)
 
-	err := st.VerifySign(params, secret, oldTimestamp, nonce, sig, 60)
+	err := st.VerifySign(t.Context(), params, secret, oldTimestamp, nonce, sig, 60)
 	assert.ErrorIs(t, err, errs.ErrSignatureExpired)
 }
 
@@ -93,7 +95,7 @@ func TestSignTemplate_VerifySign_NonceReplay(t *testing.T) {
 	st := NewSignTemplate(storage, "test:", 5*time.Minute)
 
 	secret := "mysecret"
-	timestamp := "1700000000"
+	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
 	nonce := "unique-nonce"
 
 	params := map[string]string{"name": "test"}
@@ -105,11 +107,11 @@ func TestSignTemplate_VerifySign_NonceReplay(t *testing.T) {
 	sig := st.Sign(signParams, secret)
 
 	// First verification should succeed
-	err := st.VerifySign(params, secret, timestamp, nonce, sig, 0)
+	err := st.VerifySign(t.Context(), params, secret, timestamp, nonce, sig, 0)
 	require.NoError(t, err)
 
 	// Second verification with same nonce should fail (replay)
-	err = st.VerifySign(params, secret, timestamp, nonce, sig, 0)
+	err = st.VerifySign(t.Context(), params, secret, timestamp, nonce, sig, 0)
 	assert.ErrorIs(t, err, errs.ErrNonceAlreadyUsed)
 }
 

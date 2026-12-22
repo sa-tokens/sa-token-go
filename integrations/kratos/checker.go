@@ -31,7 +31,7 @@ type PermissionChecker struct {
 }
 
 func (c *PermissionChecker) Check(ctx context.Context, manager *core.Manager, loginID string) error {
-	if !manager.HasPermission(loginID, c.permission) {
+	if !manager.HasPermission(ctx, loginID, c.permission) {
 		return core.ErrPermissionDenied
 	}
 	return nil
@@ -44,7 +44,7 @@ type PermissionsAndChecker struct {
 
 func (c *PermissionsAndChecker) Check(ctx context.Context, manager *core.Manager, loginID string) error {
 	for _, permission := range c.permissions {
-		if !manager.HasPermission(loginID, permission) {
+		if !manager.HasPermission(ctx, loginID, permission) {
 			return core.ErrPermissionDenied
 		}
 	}
@@ -62,7 +62,7 @@ func (c *PermissionsOrChecker) Check(ctx context.Context, manager *core.Manager,
 	}
 
 	for _, permission := range c.permissions {
-		if manager.HasPermission(loginID, permission) {
+		if manager.HasPermission(ctx, loginID, permission) {
 			return nil
 		}
 	}
@@ -78,7 +78,7 @@ type RoleChecker struct {
 }
 
 func (c *RoleChecker) Check(ctx context.Context, manager *core.Manager, loginID string) error {
-	if !manager.HasRole(loginID, c.role) {
+	if !manager.HasRole(ctx, loginID, c.role) {
 		return core.ErrRoleDenied
 	}
 	return nil
@@ -91,7 +91,7 @@ type RolesAndChecker struct {
 
 func (c *RolesAndChecker) Check(ctx context.Context, manager *core.Manager, loginID string) error {
 	for _, role := range c.roles {
-		if !manager.HasRole(loginID, role) {
+		if !manager.HasRole(ctx, loginID, role) {
 			return core.ErrRoleDenied
 		}
 	}
@@ -109,7 +109,7 @@ func (c *RolesOrChecker) Check(ctx context.Context, manager *core.Manager, login
 	}
 
 	for _, role := range c.roles {
-		if manager.HasRole(loginID, role) {
+		if manager.HasRole(ctx, loginID, role) {
 			return nil
 		}
 	}
@@ -123,7 +123,7 @@ func (c *RolesOrChecker) Check(ctx context.Context, manager *core.Manager, login
 type DisableChecker struct{}
 
 func (c *DisableChecker) Check(ctx context.Context, manager *core.Manager, loginID string) error {
-	if manager.IsDisable(loginID) {
+	if manager.IsDisable(ctx, loginID) {
 		return core.ErrAccountDisabled
 	}
 	return nil

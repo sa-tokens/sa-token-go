@@ -7,11 +7,11 @@ import (
 )
 
 // firstNonEmptyParam prefers query then POST form | 优先 query 再取 form
-func firstNonEmptyParam(ctx adapter.RequestContext, key string) string {
-	if v := strings.TrimSpace(ctx.GetQuery(key)); v != "" {
+func firstNonEmptyParam(rc adapter.RequestContext, key string) string {
+	if v := strings.TrimSpace(rc.GetQuery(key)); v != "" {
 		return v
 	}
-	return strings.TrimSpace(ctx.GetPostForm(key))
+	return strings.TrimSpace(rc.GetPostForm(key))
 }
 
 // ParseScopes splits comma/space-separated scope string | 解析 scope 字符串

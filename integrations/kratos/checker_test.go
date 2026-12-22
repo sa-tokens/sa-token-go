@@ -14,7 +14,7 @@ import (
 func TestLoginChecker(t *testing.T) {
 	checker := &LoginChecker{}
 	mgr := manager.NewManager(memory.NewStorage(), config.DefaultConfig())
-	ctx := context.Background()
+	ctx := t.Context()
 
 	tests := []struct {
 		name    string
@@ -37,12 +37,12 @@ func TestLoginChecker(t *testing.T) {
 
 func TestPermissionChecker(t *testing.T) {
 	mgr := manager.NewManager(memory.NewStorage(), config.DefaultConfig())
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// Setup test data - login and set permissions
 	loginID := "user123"
-	mgr.Login(loginID, "")
-	mgr.SetPermissions(loginID, []string{"user:read", "user:write"})
+	mgr.Login(t.Context(), loginID, "")
+	mgr.SetPermissions(t.Context(), loginID, []string{"user:read", "user:write"})
 
 	tests := []struct {
 		name       string
@@ -66,11 +66,11 @@ func TestPermissionChecker(t *testing.T) {
 
 func TestPermissionsAndChecker(t *testing.T) {
 	mgr := manager.NewManager(memory.NewStorage(), config.DefaultConfig())
-	ctx := context.Background()
+	ctx := t.Context()
 
 	loginID := "user123"
-	mgr.Login(loginID, "")
-	mgr.SetPermissions(loginID, []string{"user:read", "user:write"})
+	mgr.Login(t.Context(), loginID, "")
+	mgr.SetPermissions(t.Context(), loginID, []string{"user:read", "user:write"})
 
 	tests := []struct {
 		name        string
@@ -95,11 +95,11 @@ func TestPermissionsAndChecker(t *testing.T) {
 
 func TestPermissionsOrChecker(t *testing.T) {
 	mgr := manager.NewManager(memory.NewStorage(), config.DefaultConfig())
-	ctx := context.Background()
+	ctx := t.Context()
 
 	loginID := "user123"
-	mgr.Login(loginID, "")
-	mgr.SetPermissions(loginID, []string{"user:read"})
+	mgr.Login(t.Context(), loginID, "")
+	mgr.SetPermissions(t.Context(), loginID, []string{"user:read"})
 
 	tests := []struct {
 		name        string
@@ -124,11 +124,11 @@ func TestPermissionsOrChecker(t *testing.T) {
 
 func TestRoleChecker(t *testing.T) {
 	mgr := manager.NewManager(memory.NewStorage(), config.DefaultConfig())
-	ctx := context.Background()
+	ctx := t.Context()
 
 	loginID := "user123"
-	mgr.Login(loginID, "")
-	mgr.SetRoles(loginID, []string{"admin", "user"})
+	mgr.Login(t.Context(), loginID, "")
+	mgr.SetRoles(t.Context(), loginID, []string{"admin", "user"})
 
 	tests := []struct {
 		name    string
@@ -152,11 +152,11 @@ func TestRoleChecker(t *testing.T) {
 
 func TestRolesAndChecker(t *testing.T) {
 	mgr := manager.NewManager(memory.NewStorage(), config.DefaultConfig())
-	ctx := context.Background()
+	ctx := t.Context()
 
 	loginID := "user123"
-	mgr.Login(loginID, "")
-	mgr.SetRoles(loginID, []string{"admin", "user"})
+	mgr.Login(t.Context(), loginID, "")
+	mgr.SetRoles(t.Context(), loginID, []string{"admin", "user"})
 
 	tests := []struct {
 		name    string
@@ -181,11 +181,11 @@ func TestRolesAndChecker(t *testing.T) {
 
 func TestRolesOrChecker(t *testing.T) {
 	mgr := manager.NewManager(memory.NewStorage(), config.DefaultConfig())
-	ctx := context.Background()
+	ctx := t.Context()
 
 	loginID := "user123"
-	mgr.Login(loginID, "")
-	mgr.SetRoles(loginID, []string{"user"})
+	mgr.Login(t.Context(), loginID, "")
+	mgr.SetRoles(t.Context(), loginID, []string{"user"})
 
 	tests := []struct {
 		name    string
@@ -210,11 +210,11 @@ func TestRolesOrChecker(t *testing.T) {
 
 func TestDisableChecker(t *testing.T) {
 	mgr := manager.NewManager(memory.NewStorage(), config.DefaultConfig())
-	ctx := context.Background()
+	ctx := t.Context()
 	checker := &DisableChecker{}
 
 	loginID := "user123"
-	mgr.Login(loginID, "")
+	mgr.Login(t.Context(), loginID, "")
 
 	// Test not disabled
 	err := checker.Check(ctx, mgr, loginID)
@@ -223,7 +223,7 @@ func TestDisableChecker(t *testing.T) {
 	}
 
 	// Test disabled
-	mgr.Disable(loginID, 3600*time.Second)
+	mgr.Disable(t.Context(), loginID, 3600*time.Second)
 	err = checker.Check(ctx, mgr, loginID)
 	if err == nil {
 		t.Error("DisableChecker.Check() should return error when disabled")
@@ -232,7 +232,7 @@ func TestDisableChecker(t *testing.T) {
 
 func TestCustomChecker(t *testing.T) {
 	mgr := manager.NewManager(memory.NewStorage(), config.DefaultConfig())
-	ctx := context.Background()
+	ctx := t.Context()
 
 	loginID := "user123"
 
@@ -270,12 +270,12 @@ func TestCustomChecker(t *testing.T) {
 
 func TestAndChecker(t *testing.T) {
 	mgr := manager.NewManager(memory.NewStorage(), config.DefaultConfig())
-	ctx := context.Background()
+	ctx := t.Context()
 
 	loginID := "user123"
-	mgr.Login(loginID, "")
-	mgr.SetPermissions(loginID, []string{"user:read"})
-	mgr.SetRoles(loginID, []string{"user"})
+	mgr.Login(t.Context(), loginID, "")
+	mgr.SetPermissions(t.Context(), loginID, []string{"user:read"})
+	mgr.SetRoles(t.Context(), loginID, []string{"user"})
 
 	tests := []struct {
 		name     string
@@ -313,11 +313,11 @@ func TestAndChecker(t *testing.T) {
 
 func TestOrChecker(t *testing.T) {
 	mgr := manager.NewManager(memory.NewStorage(), config.DefaultConfig())
-	ctx := context.Background()
+	ctx := t.Context()
 
 	loginID := "user123"
-	mgr.Login(loginID, "")
-	mgr.SetPermissions(loginID, []string{"user:read"})
+	mgr.Login(t.Context(), loginID, "")
+	mgr.SetPermissions(t.Context(), loginID, []string{"user:read"})
 
 	tests := []struct {
 		name     string

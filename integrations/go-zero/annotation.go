@@ -2,129 +2,102 @@ package gozero
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/zeromicro/go-zero/rest"
+
+	"github.com/sa-tokens/sa-token-go/core"
+	"github.com/sa-tokens/sa-token-go/core/httpx"
+	"github.com/sa-tokens/sa-token-go/stputil"
 )
 
-// Annotation tag constants (aligned with Gin).
-// 注解标签常量（与 Gin 集成一致）。
+// Annotation lists the checks of one handler, see httpx.Annotation.
+// Annotation 描述一个处理器的校验项，见 httpx.Annotation。
+type Annotation = httpx.Annotation
+
+// Annotation tag names | 注解标签名
 const (
-	TagSaCheckLogin      = "sa_check_login"
-	TagSaCheckRole       = "sa_check_role"
-	TagSaCheckPermission = "sa_check_permission"
-	TagSaCheckDisable    = "sa_check_disable"
-	TagSaIgnore          = "sa_ignore"
+	TagSaCheckLogin      = httpx.TagSaCheckLogin
+	TagSaCheckRole       = httpx.TagSaCheckRole
+	TagSaCheckPermission = httpx.TagSaCheckPermission
+	TagSaCheckDisable    = httpx.TagSaCheckDisable
+	TagSaIgnore          = httpx.TagSaIgnore
+	TagSaMode            = httpx.TagSaMode
 )
 
-// Annotation describes auth requirements for a route.
-// Annotation 描述路由的鉴权要求。
-type Annotation struct {
-	CheckLogin      bool     `json:"checkLogin"`
-	CheckRole       []string `json:"checkRole"`
-	CheckPermission []string `json:"checkPermission"`
-	CheckDisable    bool     `json:"checkDisable"`
-	Ignore          bool     `json:"ignore"`
-}
+// ParseTag parses a comma-separated struct tag | 解析逗号分隔的结构体标签
+func ParseTag(tag string) *Annotation { return httpx.ParseTag(tag) }
 
-// ParseTag parses comma-separated sa-token annotation tag.
-// ParseTag 解析逗号分隔的 sa-token 注解标签。
-func ParseTag(tag string) *Annotation {
-	ann := &Annotation{}
-	if tag == "" {
-		return ann
-	}
-	parts := strings.Split(tag, ",")
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		switch {
-		case part == TagSaCheckLogin || part == "login":
-			ann.CheckLogin = true
-		case strings.HasPrefix(part, TagSaCheckRole+"=") || strings.HasPrefix(part, "role="):
-			roles := strings.TrimPrefix(part, TagSaCheckRole+"=")
-			roles = strings.TrimPrefix(roles, "role=")
-			if roles != "" {
-				ann.CheckRole = strings.Split(roles, "|")
-			}
-		case strings.HasPrefix(part, TagSaCheckPermission+"=") || strings.HasPrefix(part, "permission="):
-			perms := strings.TrimPrefix(part, TagSaCheckPermission+"=")
-			perms = strings.TrimPrefix(perms, "permission=")
-			if perms != "" {
-				ann.CheckPermission = strings.Split(perms, "|")
-			}
-		case part == TagSaCheckDisable || part == "disable":
-			ann.CheckDisable = true
-		case part == TagSaIgnore || part == "ignore":
-			ann.Ignore = true
-		}
-	}
-	return ann
-}
-
-// Validate returns true when at most one check type is set (or Ignore).
-// Validate 在至多一种检查类型（或 Ignore）时返回 true。
-func (a *Annotation) Validate() bool {
-	if a == nil || a.Ignore {
-		return true
-	}
-	count := 0
-	if a.CheckLogin {
-		count++
-	}
-	if len(a.CheckRole) > 0 {
-		count++
-	}
-	if len(a.CheckPermission) > 0 {
-		count++
-	}
-	if a.CheckDisable {
-		count++
-	}
-	return count <= 1
-}
-
-// GetHandler wraps http.HandlerFunc with annotation auth.
-// GetHandler 用注解鉴权包装 http.HandlerFunc。
+// GetHandler wraps http.HandlerFunc with annotation auth | 用注解鉴权包装 http.HandlerFunc
 func GetHandler(handler http.HandlerFunc, annotations ...*Annotation) http.HandlerFunc {
-	var ann *Annotation
-	if len(annotations) > 0 {
-		ann = annotations[0]
-	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		r2, ok := runAnnotationAuth(w, r, ann)
-		if !ok {
-			return
-		}
+	return Middleware(annotations...)(func(w http.ResponseWriter, r *http.Request) {
 		if handler != nil {
-			handler(w, r2)
+			handler(w, r)
 		}
-	}
+	})
 }
 
-// Middleware builds rest.Middleware from annotations.
-// Middleware 根据注解构建 rest.Middleware。
+// Middleware builds rest.Middleware from an annotation. An inconsistent one
+// refuses every request.
+// Middleware 根据注解构建 rest.Middleware；注解自相矛盾时拒绝所有请求。
 func Middleware(annotations ...*Annotation) rest.Middleware {
-	var ann *Annotation
-	if len(annotations) > 0 {
-		ann = annotations[0]
-	}
+	return annotationMiddleware(stputil.GetManager, annotations...)
+}
+
+// GetHandler wraps a handler with annotation checks against the Manager of the
+// plugin, for applications with more than one account system.
+// GetHandler 用插件自己的 Manager 做注解校验，供多账号体系使用。
+func (p *Plugin) GetHandler(handler http.HandlerFunc, annotations ...*Annotation) http.HandlerFunc {
+	return annotationMiddleware(func() *core.Manager { return p.manager }, annotations...)(func(w http.ResponseWriter, r *http.Request) {
+		if handler != nil {
+			handler(w, r)
+		}
+	})
+}
+
+// annotationMiddleware is Middleware over the Manager returned by manager, which
+// is resolved per request.
+// annotationMiddleware 是使用 manager 返回值的 Middleware，每次请求时取值。
+func annotationMiddleware(manager func() *core.Manager, annotations ...*Annotation) rest.Middleware {
+	ann := firstAnnotation(annotations)
+	invalid := invalidAnnotation(ann)
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			r2, ok := runAnnotationAuth(w, r, ann)
-			if !ok {
+			if invalid != nil {
+				writeDecision(w, *invalid)
 				return
 			}
-			next(w, r2)
+			if r2, ok := runAnnotationAuth(w, r, manager, ann); ok {
+				next(w, r2)
+			}
 		}
 	}
 }
 
-// WithAnnotation builds middleware from a custom annotation (panics if invalid).
-// WithAnnotation 用自定义注解构建中间件（非法配置时 panic）。
-func WithAnnotation(ann *Annotation) rest.Middleware {
-	if ann != nil && !ann.Validate() {
-		panic("gozero: invalid annotation configuration")
+// firstAnnotation returns the first annotation, or nil | 返回第一个注解，没有则为 nil
+func firstAnnotation(annotations []*Annotation) *Annotation {
+	if len(annotations) == 0 {
+		return nil
 	}
+	return annotations[0]
+}
+
+// invalidAnnotation is nil for a usable annotation, otherwise the refusal every
+// request to the route gets.
+// invalidAnnotation 对可用的注解返回 nil，否则返回该路由所有请求都会收到的拒绝结果。
+func invalidAnnotation(ann *Annotation) *httpx.Decision {
+	if ann == nil {
+		return nil
+	}
+	err := ann.Validate()
+	if err == nil {
+		return nil
+	}
+	d := httpx.Deny(core.NewInvalidAnnotationError(err.Error()))
+	return &d
+}
+
+// WithAnnotation builds middleware from a custom annotation | 用自定义注解构建中间件
+func WithAnnotation(ann *Annotation) rest.Middleware {
 	return Middleware(ann)
 }
 
@@ -193,28 +166,8 @@ func CheckDisableMiddleware() rest.Middleware { return CheckDisable() }
 // IgnoreMiddleware 为 Ignore 的别名。
 func IgnoreMiddleware() rest.Middleware { return Ignore() }
 
-// callHandler invokes supported handler types.
-// callHandler 调用支持的 handler 类型。
-func callHandler(handler interface{}, w http.ResponseWriter, r *http.Request) bool {
-	if handler == nil {
-		return false
-	}
-	switch h := handler.(type) {
-	case http.HandlerFunc:
-		if h != nil {
-			h(w, r)
-			return true
-		}
-	case func(http.ResponseWriter, *http.Request):
-		h(w, r)
-		return true
-	}
-	return false
-}
-
 // ProcessStructAnnotations is a placeholder aligned with Gin (returns empty annotation).
 // ProcessStructAnnotations 与 Gin 一致的占位实现（返回空注解）。
-func ProcessStructAnnotations(handler interface{}) http.HandlerFunc {
-	_ = handler
+func ProcessStructAnnotations(_ any) http.HandlerFunc {
 	return GetHandler(nil, &Annotation{})
 }

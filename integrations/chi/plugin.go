@@ -3,10 +3,12 @@ package chi
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 
 	"github.com/sa-tokens/sa-token-go/core"
+	"github.com/sa-tokens/sa-token-go/core/adapter"
+	"github.com/sa-tokens/sa-token-go/core/httpx"
+	"github.com/sa-tokens/sa-token-go/stputil"
 )
 
 // Plugin Chi plugin for Sa-Token | Chi插件
@@ -35,125 +37,72 @@ func (p *Plugin) TokenInterceptor() func(http.Handler) http.Handler {
 	}
 }
 
-// AuthMiddleware authentication middleware | 认证中间件
+// AuthMiddleware requires a signed-in caller | 认证中间件：要求已登录
 func (p *Plugin) AuthMiddleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx := NewChiContext(w, r)
-			saCtx := core.NewContext(ctx, p.manager)
-
-			if err := saCtx.CheckLogin(); err != nil {
-				writeErrorResponse(w, err)
+			rc := NewChiContext(w, r)
+			d := httpx.Authenticate(rc, p.manager)
+			if !d.Allow {
+				writeDecision(w, d)
 				return
 			}
-
-			// Store Sa-Token context | 存储Sa-Token上下文
-			ctx.Set("satoken", saCtx)
-			next.ServeHTTP(w, r)
+			rc.Set("satoken", core.NewContext(rc, p.manager))
+			next.ServeHTTP(w, allowedRequest(rc, d))
 		})
 	}
 }
 
-// PathAuthMiddleware path-based authentication middleware | 基于路径的鉴权中间件
+// PathAuthMiddleware applies the path rules of config | 基于路径的鉴权中间件
 func (p *Plugin) PathAuthMiddleware(config *core.PathAuthConfig) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			path := r.URL.Path
-			ctx := NewChiContext(w, r)
-			token := core.ReadTokenFromRequest(ctx, p.manager)
-
-			result := core.ProcessAuth(path, token, config, p.manager)
-
-			if result.ShouldReject() {
-				writeErrorResponse(w, core.NewPathAuthRequiredError(path))
+			rc := NewChiContext(w, r)
+			d := httpx.PathAuth(rc, p.manager, path, config)
+			if !d.Allow {
+				writeDecision(w, d)
 				return
 			}
-
-			if result.IsValid && result.TokenInfo != nil {
-				ctx := NewChiContext(w, r)
-				saCtx := core.NewContext(ctx, p.manager)
-				ctx.Set("satoken", saCtx)
-				ctx.Set("loginID", result.LoginID())
+			if d.LoginID != "" {
+				rc.Set("satoken", core.NewContext(rc, p.manager))
+				rc.Set("loginID", d.LoginID)
 			}
-
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, allowedRequest(rc, d))
 		})
 	}
 }
 
-// PermissionRequired permission validation middleware | 权限验证中间件
+// PermissionRequired requires a permission | 权限验证中间件
 func (p *Plugin) PermissionRequired(permission string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx := NewChiContext(w, r)
-			saCtx := core.NewContext(ctx, p.manager)
-
-			if err := saCtx.CheckLogin(); err != nil {
-				writeErrorResponse(w, err)
+			rc := NewChiContext(w, r)
+			d := httpx.RequirePermission(rc, p.manager, permission)
+			if !d.Allow {
+				writeDecision(w, d)
 				return
 			}
-
-			if !saCtx.HasPermission(permission) {
-				writeErrorResponse(w, core.NewPermissionDeniedError(permission))
-				return
-			}
-
-			ctx.Set("satoken", saCtx)
-			next.ServeHTTP(w, r)
+			rc.Set("satoken", core.NewContext(rc, p.manager))
+			next.ServeHTTP(w, allowedRequest(rc, d))
 		})
 	}
 }
 
-// RoleRequired role validation middleware | 角色验证中间件
+// RoleRequired requires a role | 角色验证中间件
 func (p *Plugin) RoleRequired(role string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx := NewChiContext(w, r)
-			saCtx := core.NewContext(ctx, p.manager)
-
-			if err := saCtx.CheckLogin(); err != nil {
-				writeErrorResponse(w, err)
+			rc := NewChiContext(w, r)
+			d := httpx.RequireRole(rc, p.manager, role)
+			if !d.Allow {
+				writeDecision(w, d)
 				return
 			}
-
-			if !saCtx.HasRole(role) {
-				writeErrorResponse(w, core.NewRoleDeniedError(role))
-				return
-			}
-
-			ctx.Set("satoken", saCtx)
-			next.ServeHTTP(w, r)
+			rc.Set("satoken", core.NewContext(rc, p.manager))
+			next.ServeHTTP(w, allowedRequest(rc, d))
 		})
 	}
-}
-
-// LoginHandler 登录处理器
-func (p *Plugin) LoginHandler(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		Device   string `json:"device"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErrorResponse(w, core.NewError(core.CodeBadRequest, "invalid request parameters", err))
-		return
-	}
-
-	device := req.Device
-	if device == "" {
-		device = "default"
-	}
-
-	token, err := p.manager.Login(req.Username, device)
-	if err != nil {
-		writeErrorResponse(w, core.NewError(core.CodeServerError, "login failed", err))
-		return
-	}
-
-	writeSuccessResponse(w, map[string]interface{}{
-		"token": token,
-	})
 }
 
 // GetTokenFromCtx 从请求 context 读取 TokenInterceptor 注入的 token
@@ -181,58 +130,23 @@ func GetSaToken(r *http.Request) (*core.SaTokenContext, bool) {
 
 // ============ Error Handling Helpers | 错误处理辅助函数 ============
 
-// writeErrorResponse writes a standardized error response | 写入标准化的错误响应
-func writeErrorResponse(w http.ResponseWriter, err error) {
-	var saErr *core.SaTokenError
-	var code int
-	var message string
-	var httpStatus int
-
-	// Check if it's a SaTokenError | 检查是否为SaTokenError
-	if errors.As(err, &saErr) {
-		code = saErr.Code
-		message = saErr.Message
-		httpStatus = getHTTPStatusFromCode(code)
-	} else {
-		// Handle standard errors | 处理标准错误
-		code = core.CodeServerError
-		message = err.Error()
-		httpStatus = http.StatusInternalServerError
-	}
-
+// writeDecision writes a refusal | 写出拒绝响应
+func writeDecision(w http.ResponseWriter, d httpx.Decision) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(httpStatus)
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"code":    code,
-		"message": message,
-		"error":   err.Error(),
-	})
+	w.WriteHeader(d.Status)
+	// The status is sent; if the client is gone there is nothing left to do.
+	// 状态码已发出；客户端断开时无事可做。
+	_ = json.NewEncoder(w).Encode(map[string]any{"code": d.Code, "message": d.Message, "error": d.Detail})
 }
 
-// writeSuccessResponse writes a standardized success response | 写入标准化的成功响应
-func writeSuccessResponse(w http.ResponseWriter, data interface{}) {
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"code":    core.CodeSuccess,
-		"message": "success",
-		"data":    data,
-	})
-}
-
-// getHTTPStatusFromCode converts Sa-Token error code to HTTP status | 将Sa-Token错误码转换为HTTP状态码
-func getHTTPStatusFromCode(code int) int {
-	switch code {
-	case core.CodeNotLogin:
-		return http.StatusUnauthorized
-	case core.CodePermissionDenied:
-		return http.StatusForbidden
-	case core.CodeBadRequest:
-		return http.StatusBadRequest
-	case core.CodeNotFound:
-		return http.StatusNotFound
-	case core.CodeServerError:
-		return http.StatusInternalServerError
-	default:
-		return http.StatusInternalServerError
+// allowedRequest returns the request the next handler must see: rc replaces its
+// request whenever a value is set, and the login id is recorded on top.
+// allowedRequest 返回下一个处理器应当看到的请求：rc 每次写值都会替换请求对象，
+// 在其之上再记录登录 ID。
+func allowedRequest(rc adapter.RequestContext, d httpx.Decision) *http.Request {
+	c, ok := rc.(*ChiContext)
+	if !ok {
+		return nil
 	}
+	return c.r.WithContext(stputil.NewContext(c.r.Context(), d.LoginID))
 }

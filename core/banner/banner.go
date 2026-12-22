@@ -83,8 +83,8 @@ func tokenReadSources(cfg *config.Config) string {
 	if cfg.IsReadCookie {
 		parts = append(parts, "Cookie")
 	}
-	if cfg.IsReadBody {
-		parts = append(parts, "Body")
+	if cfg.IsReadQuery {
+		parts = append(parts, "Query")
 	}
 	if len(parts) == 0 {
 		return "(none)"

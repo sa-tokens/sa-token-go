@@ -34,6 +34,7 @@ type Template struct {
 	cfg    *Config
 	signer Signer
 	mgr    *manager.Manager // optional: local logout on SLO callback | 可选：回调时本地登出
+	client *http.Client
 }
 
 // NewTemplate constructs client template | 构造客户端模板
@@ -41,7 +42,7 @@ func NewTemplate(cfg *Config) *Template {
 	if cfg == nil {
 		cfg = &Config{}
 	}
-	return &Template{cfg: cfg, signer: Signer{Secret: cfg.SecretKey}}
+	return &Template{cfg: cfg, signer: Signer{Secret: cfg.SecretKey}, client: common.NewHTTPClient(false)}
 }
 
 // SetManager wires manager for local logout (logout/logoutCall) | 绑定 Manager 用于本地登出
@@ -60,6 +61,12 @@ func (t *Template) BuildServerAuthURL(clientLoginURL, back string) string {
 	}
 	q := u.Query()
 	q.Set("redirect", clientLoginURL+"?back="+url.QueryEscape(back))
+	// The server binds the ticket to this client, and checkTicket is refused
+	// unless both sides name the same one.
+	// 服务端把 ticket 绑定到该客户端；checkTicket 时两边不一致会被拒绝。
+	if t.cfg.ClientID != "" {
+		q.Set("client", t.cfg.ClientID)
+	}
 	u.RawQuery = q.Encode()
 	return u.String()
 }
@@ -69,22 +76,19 @@ func (t *Template) CheckTicket(ticket, ssoLogoutCallURL string) (loginID string,
 	if t.cfg.ServerURL == "" {
 		return "", core.ErrSsoServerUnreachable
 	}
-	form := url.Values{}
-	form.Set("ticket", ticket)
-	form.Set("client", t.cfg.ClientID)
+	params := map[string]string{"ticket": ticket, "client": t.cfg.ClientID}
 	if ssoLogoutCallURL != "" {
-		form.Set("ssoLogoutCall", ssoLogoutCallURL)
+		params["ssoLogoutCall"] = ssoLogoutCallURL
 	}
-	if t.cfg.SecretKey != "" {
-		params := map[string]string{"ticket": ticket, "client": t.cfg.ClientID}
-		form.Set("sign", t.signer.Sign(params))
-	}
+	form := common.SignForm(t.cfg.SecretKey, common.ActionCheckTicket, params)
 	endpoint := strings.TrimRight(t.cfg.ServerURL, "/") + "/sso/checkTicket"
-	resp, err := http.PostForm(endpoint, form)
+	resp, err := t.client.PostForm(endpoint, form)
 	if err != nil {
 		return "", core.ErrSsoServerUnreachable
 	}
-	defer resp.Body.Close()
+	// The body has been read or the read failed; Close adds nothing.
+	// 正文已读完或已读失败，关闭错误不影响结果。
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return "", core.NewError(core.CodeBadRequest, "invalid ticket", core.ErrSsoInvalidTicket).
 			WithContext("ticket", ticket).WithContext("status", resp.StatusCode)

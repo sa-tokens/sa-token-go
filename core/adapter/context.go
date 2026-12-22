@@ -1,5 +1,7 @@
 package adapter
 
+import "context"
+
 // CookieOptions Cookie setting options | Cookie设置选项
 type CookieOptions struct {
 	// Name Cookie name | Cookie名称
@@ -20,27 +22,53 @@ type CookieOptions struct {
 	SameSite string
 }
 
-// RequestContext defines request context interface for abstracting different web frameworks | 定义请求上下文接口，用于抽象不同Web框架的请求/响应
-type RequestContext interface {
-	// ============== Request Methods | 请求方法 ==============
-
+// TokenSource is what reading a token from a request needs.
+// TokenSource 是从请求中读取 Token 所需的能力。
+type TokenSource interface {
 	// GetHeader gets request header | 获取请求头
 	GetHeader(key string) string
+
+	// GetCookie gets cookie | 获取Cookie
+	GetCookie(key string) string
+
+	// GetQuery gets query parameter | 获取查询参数
+	GetQuery(key string) string
+}
+
+// FormReader reads POST form parameters | 读取 POST 表单参数
+type FormReader interface {
+	// GetPostForm gets POST form parameter | 获取POST表单参数
+	GetPostForm(key string) string
+}
+
+// ValueSetter stores a value on the request | 在请求上存放值
+type ValueSetter interface {
+	// Set sets context value | 设置上下文值
+	Set(key string, value any)
+}
+
+// RequestContext abstracts the request and response of a web framework.
+// Functions that need only part of it should accept TokenSource, FormReader or
+// ValueSetter; the remaining methods may be dropped from this interface in a
+// later version.
+// RequestContext 抽象 Web 框架的请求与响应。只用到其中一部分的函数应接收
+// TokenSource、FormReader 或 ValueSetter；其余方法可能在后续版本从本接口移除。
+type RequestContext interface {
+	TokenSource
+	FormReader
+	ValueSetter
+
+	// ============== Request Methods | 请求方法 ==============
+
+	// Context returns the context of the current request. It must not be nil.
+	// Context 返回当前请求的 context，不得为 nil。
+	Context() context.Context
 
 	// GetHeaders gets all request headers | 获取所有请求头
 	GetHeaders() map[string][]string
 
-	// GetQuery gets query parameter | 获取查询参数
-	GetQuery(key string) string
-
 	// GetQueryAll gets all query parameters | 获取所有查询参数
 	GetQueryAll() map[string][]string
-
-	// GetPostForm gets POST form parameter | 获取POST表单参数
-	GetPostForm(key string) string
-
-	// GetCookie gets cookie | 获取Cookie
-	GetCookie(key string) string
 
 	// GetBody gets request body as bytes | 获取请求体字节数据
 	GetBody() ([]byte, error)
@@ -73,17 +101,11 @@ type RequestContext interface {
 
 	// ============== Context Storage Methods | 上下文存储方法 ==============
 
-	// Set sets context value | 设置上下文值
-	Set(key string, value any)
-
 	// Get gets context value | 获取上下文值
 	Get(key string) (any, bool)
 
 	// GetString gets string value from context | 从上下文获取字符串值
 	GetString(key string) string
-
-	// MustGet gets context value, panics if not exists | 获取上下文值，不存在则panic
-	MustGet(key string) any
 
 	// ============== Utility Methods | 工具方法 ==============
 

@@ -16,19 +16,19 @@ func baseOverflowManager(mode string) *Manager {
 	cfg.IsConcurrent = true
 	cfg.IsShare = false
 	cfg.MaxLoginCount = 2
-	cfg.OverflowLogoutMode = mode
+	cfg.OverflowLogoutMode = config.OverflowLogoutMode(mode)
 	return NewManager(st, cfg)
 }
 
 func TestOverflowLogoutMode_Logout(t *testing.T) {
 	m := baseOverflowManager("LOGOUT")
-	_, err := m.Login("ov", "d1")
+	_, err := m.Login(t.Context(), "ov", "d1")
 	require.NoError(t, err)
-	_, err = m.Login("ov", "d2")
+	_, err = m.Login(t.Context(), "ov", "d2")
 	require.NoError(t, err)
-	t3, err := m.Login("ov", "d3")
+	t3, err := m.Login(t.Context(), "ov", "d3")
 	require.NoError(t, err)
-	list, err := m.GetTokenValueListByLoginID("ov")
+	list, err := m.GetTokenValueListByLoginID(t.Context(), "ov")
 	require.NoError(t, err)
 	assert.Len(t, list, 2)
 	assert.NotEmpty(t, t3)
@@ -36,34 +36,32 @@ func TestOverflowLogoutMode_Logout(t *testing.T) {
 
 func TestOverflowLogoutMode_Kickout(t *testing.T) {
 	m := baseOverflowManager("KICKOUT")
-	_, err := m.Login("kv", "d1")
+	_, err := m.Login(t.Context(), "kv", "d1")
 	require.NoError(t, err)
-	_, err = m.Login("kv", "d2")
+	_, err = m.Login(t.Context(), "kv", "d2")
 	require.NoError(t, err)
-	tokens, err := m.GetTokenValueListByLoginID("kv")
+	tokens, err := m.GetTokenValueListByLoginID(t.Context(), "kv")
 	require.NoError(t, err)
-	victim := m.pickOverflowVictimToken(tokens)
-	_, err = m.Login("kv", "d3")
+	victim := m.auth.Oldest(t.Context(), tokens)
+	_, err = m.Login(t.Context(), "kv", "d3")
 	require.NoError(t, err)
-	assert.False(t, m.IsLogin(victim))
+	assert.False(t, m.IsLogin(t.Context(), victim))
 }
 
 func TestOverflowLogoutMode_Replaced(t *testing.T) {
 	m := baseOverflowManager("REPLACED")
-	_, err := m.Login("rp", "d1")
+	_, err := m.Login(t.Context(), "rp", "d1")
 	require.NoError(t, err)
 	time.Sleep(5 * time.Millisecond)
-	_, err = m.Login("rp", "d2")
+	_, err = m.Login(t.Context(), "rp", "d2")
 	require.NoError(t, err)
-	tokens, err := m.GetTokenValueListByLoginID("rp")
+	tokens, err := m.GetTokenValueListByLoginID(t.Context(), "rp")
 	require.NoError(t, err)
 	require.Len(t, tokens, 2)
-	victim := m.pickOverflowVictimToken(tokens)
-	_, err = m.Login("rp", "d3")
+	victim := m.auth.Oldest(t.Context(), tokens)
+	_, err = m.Login(t.Context(), "rp", "d3")
 	require.NoError(t, err)
-	raw, err := m.storage.Get(m.getTokenKey(victim))
+	str, err := m.store.Get(t.Context(), m.getTokenKey(victim))
 	require.NoError(t, err)
-	str, ok := assertString(raw)
-	require.True(t, ok)
 	assert.Equal(t, string(TokenStateReplaced), str)
 }

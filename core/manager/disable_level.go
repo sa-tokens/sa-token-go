@@ -1,86 +1,49 @@
 package manager
 
 import (
-	"strconv"
+	"context"
 	"time"
 
-	"github.com/sa-tokens/sa-token-go/core/errs"
+	"github.com/sa-tokens/sa-token-go/core/internal/disable"
+	"github.com/sa-tokens/sa-token-go/core/store"
 )
 
 const (
 	// DefaultDisableService default service dimension for tiered disable | 分级封禁默认 service
-	DefaultDisableService = "login"
+	DefaultDisableService = disable.DefaultService
 )
 
 // DisableLevel sets disable marker for loginID+service | 分级封禁
-func (m *Manager) DisableLevel(loginID, service string, level int, duration time.Duration) error {
-	if loginID == "" {
-		return errs.ErrLoginIDEmpty
+func (m *Manager) DisableLevel(ctx context.Context, loginID, service string, level int, duration time.Duration) error {
+	// Once started, the writes must all happen | 一旦开始，写入必须全部完成
+	ctx, cancelled := store.Detach(ctx)
+	if cancelled != nil {
+		return cancelled
 	}
-	if service == "" {
-		service = DefaultDisableService
-	}
-	if level < MinDisableLevel {
-		return errs.ErrInvalidDisableLevel
-	}
-	key := m.getDisableServiceKey(loginID, service)
-	return m.storage.Set(key, strconv.Itoa(level), duration)
+	return m.disabled.SetLevel(ctx, loginID, service, level, duration)
 }
 
 // GetDisableLevel returns current level or NotDisableLevel | 获取封禁等级
-func (m *Manager) GetDisableLevel(loginID, service string) int {
-	if loginID == "" {
-		return NotDisableLevel
-	}
-	if service == "" {
-		service = DefaultDisableService
-	}
-	v, err := m.storage.Get(m.getDisableServiceKey(loginID, service))
-	if err != nil || v == nil {
-		return NotDisableLevel
-	}
-	str, ok := assertString(v)
-	if !ok {
-		return NotDisableLevel
-	}
-	n, err := strconv.Atoi(str)
-	if err != nil {
-		return NotDisableLevel
-	}
-	return n
+func (m *Manager) GetDisableLevel(ctx context.Context, loginID, service string) int {
+	return m.disabled.Level(ctx, loginID, service)
 }
 
 // IsDisableLevel reports whether current level >= threshold | 是否达到封禁等级
-func (m *Manager) IsDisableLevel(loginID, service string, level int) bool {
-	curr := m.GetDisableLevel(loginID, service)
-	return curr != NotDisableLevel && curr >= level
+func (m *Manager) IsDisableLevel(ctx context.Context, loginID, service string, level int) bool {
+	return m.disabled.Reaches(ctx, loginID, service, level)
 }
 
 // CheckDisableLevel returns error when disabled at threshold | 校验封禁等级
-func (m *Manager) CheckDisableLevel(loginID, service string, level int) error {
-	if m.IsDisableLevel(loginID, service, level) {
-		if service == "" {
-			service = DefaultDisableService
-		}
-		return errs.ErrDisableLevelExceededWithContext(loginID, service, level)
-	}
-	return nil
+func (m *Manager) CheckDisableLevel(ctx context.Context, loginID, service string, level int) error {
+	return m.disabled.CheckLevel(ctx, loginID, service, level)
 }
 
 // UntieDisableServices removes tiered disable keys | 解封指定 service
-func (m *Manager) UntieDisableServices(loginID string, services ...string) error {
-	if loginID == "" {
-		return errs.ErrLoginIDEmpty
+func (m *Manager) UntieDisableServices(ctx context.Context, loginID string, services ...string) error {
+	// Once started, the writes must all happen | 一旦开始，写入必须全部完成
+	ctx, cancelled := store.Detach(ctx)
+	if cancelled != nil {
+		return cancelled
 	}
-	if len(services) == 0 {
-		return errs.ErrDisableServiceEmpty
-	}
-	for _, svc := range services {
-		_ = m.storage.Delete(m.getDisableServiceKey(loginID, svc))
-	}
-	return nil
-}
-
-func (m *Manager) getDisableServiceKey(loginID, service string) string {
-	return m.prefix + "disable:" + service + ":" + loginID
+	return m.disabled.UntieServices(ctx, loginID, services...)
 }

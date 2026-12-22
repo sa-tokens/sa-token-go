@@ -232,7 +232,7 @@ func TestPrintWithConfig(t *testing.T) {
 				IsConcurrent:  true,
 				IsShare:       false,
 				MaxLoginCount: 5,
-				IsReadBody:    false,
+				IsReadQuery:   false,
 				IsReadHeader:  true,
 				IsReadCookie:  false,
 				TokenStyle:    config.TokenStyleJWT,

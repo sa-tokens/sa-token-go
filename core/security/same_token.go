@@ -1,27 +1,27 @@
 package security
 
 import (
+	"context"
+	"crypto/subtle"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/sa-tokens/sa-token-go/core/adapter"
 	"github.com/sa-tokens/sa-token-go/core/errs"
+	"github.com/sa-tokens/sa-token-go/core/store"
 	"github.com/sa-tokens/sa-token-go/core/utils"
 )
 
 const (
 	// SameTokenHeader is the HTTP header name for same-token | 服务间调用令牌的 HTTP 头名
 	SameTokenHeader = "SA-SAME-TOKEN"
-
-	sameTokenKey     = "var:same-token"
-	pastSameTokenKey = "var:past-same-token"
 )
 
 // SameTokenTemplate manages service-to-service authentication tokens | 服务间调用令牌管理器
 type SameTokenTemplate struct {
-	storage   adapter.Storage
-	keyPrefix string
-	timeout   time.Duration
+	store   *store.Store
+	timeout time.Duration
 }
 
 // NewSameTokenTemplate creates a new same-token template | 创建服务间调用令牌管理器
@@ -30,64 +30,77 @@ func NewSameTokenTemplate(storage adapter.Storage, prefix string, timeout time.D
 		timeout = 24 * time.Hour
 	}
 	return &SameTokenTemplate{
-		storage:   storage,
-		keyPrefix: prefix + ":",
-		timeout:   timeout,
+		store:   store.New(storage, prefix),
+		timeout: timeout,
 	}
 }
 
 // GetToken returns the current same-token, creating one if needed | 获取当前令牌（不存在则自动创建）
-func (t *SameTokenTemplate) GetToken() (string, error) {
-	val, err := t.storage.Get(t.keyPrefix + sameTokenKey)
-	if err == nil && val != nil {
-		if s, ok := val.(string); ok && s != "" {
-			return s, nil
-		}
+func (t *SameTokenTemplate) GetToken(ctx context.Context) (string, error) {
+	current, err := t.store.Get(ctx, layout.SameToken())
+	if err == nil && current != "" {
+		return current, nil
 	}
 	// No token exists, create one
-	return t.refreshToken()
+	return t.refreshToken(ctx)
 }
 
 // RefreshToken rotates the token: current → past, generate new | 刷新令牌（当前令牌变为旧令牌，生成新令牌）
-func (t *SameTokenTemplate) RefreshToken() (string, error) {
-	return t.refreshToken()
+func (t *SameTokenTemplate) RefreshToken(ctx context.Context) (string, error) {
+	// Once started, the writes must all happen | 一旦开始，写入必须全部完成
+	ctx, cancelled := store.Detach(ctx)
+	if cancelled != nil {
+		return "", cancelled
+	}
+	return t.refreshToken(ctx)
 }
 
-func (t *SameTokenTemplate) refreshToken() (string, error) {
+func (t *SameTokenTemplate) refreshToken(ctx context.Context) (string, error) {
+	// The two writes of a rotation must both happen | 轮换的两次写入必须都完成
+	ctx = context.WithoutCancel(ctx)
+
 	// Archive current token as past
-	current, _ := t.getTokenFromStorage(sameTokenKey)
+	// Rotating without archiving would cut off callers that hold the current token.
+	// 不归档就轮换，会让持有当前令牌的调用方立即失效。
+	current, err := t.getTokenFromStorage(ctx, layout.SameToken())
+	if err != nil && !errors.Is(err, adapter.ErrNotFound) {
+		return "", err
+	}
 	if current != "" {
-		ttl, _ := t.storage.TTL(t.keyPrefix + sameTokenKey)
-		if ttl > 0 {
-			_ = t.storage.Set(t.keyPrefix+pastSameTokenKey, current, ttl)
-		} else {
-			_ = t.storage.Set(t.keyPrefix+pastSameTokenKey, current, t.timeout)
+		ttl, err := t.store.TTL(ctx, layout.SameToken())
+		if err != nil || ttl <= 0 {
+			ttl = t.timeout
+		}
+		if err := t.store.Set(ctx, layout.PastSameToken(), current, ttl); err != nil {
+			return "", err
 		}
 	}
 
 	// Generate new token
 	newToken := utils.RandomString(64)
-	if err := t.storage.Set(t.keyPrefix+sameTokenKey, newToken, t.timeout); err != nil {
+	if err := t.store.Set(ctx, layout.SameToken(), newToken, t.timeout); err != nil {
 		return "", fmt.Errorf("failed to store same-token: %w", err)
 	}
 	return newToken, nil
 }
 
 // CheckToken validates a same-token value | 验证令牌
-func (t *SameTokenTemplate) CheckToken(tokenValue string) error {
+func (t *SameTokenTemplate) CheckToken(ctx context.Context, tokenValue string) error {
 	if tokenValue == "" {
 		return errs.ErrSameTokenInvalid
 	}
 
 	// Check current token
-	current, _ := t.getTokenFromStorage(sameTokenKey)
-	if current != "" && current == tokenValue {
+	current, _ := t.getTokenFromStorage(ctx, layout.SameToken())
+	// Constant time, so that timing does not reveal a prefix of the token.
+	// 常量时间比较，避免耗时暴露令牌前缀。
+	if current != "" && subtle.ConstantTimeCompare([]byte(current), []byte(tokenValue)) == 1 {
 		return nil
 	}
 
 	// Check past token (grace window)
-	past, _ := t.getTokenFromStorage(pastSameTokenKey)
-	if past != "" && past == tokenValue {
+	past, _ := t.getTokenFromStorage(ctx, layout.PastSameToken())
+	if past != "" && subtle.ConstantTimeCompare([]byte(past), []byte(tokenValue)) == 1 {
 		return nil
 	}
 
@@ -95,17 +108,10 @@ func (t *SameTokenTemplate) CheckToken(tokenValue string) error {
 }
 
 // IsValid checks if a same-token is valid without returning error | 检查令牌是否有效
-func (t *SameTokenTemplate) IsValid(tokenValue string) bool {
-	return t.CheckToken(tokenValue) == nil
+func (t *SameTokenTemplate) IsValid(ctx context.Context, tokenValue string) bool {
+	return t.CheckToken(ctx, tokenValue) == nil
 }
 
-func (t *SameTokenTemplate) getTokenFromStorage(key string) (string, error) {
-	val, err := t.storage.Get(t.keyPrefix + key)
-	if err != nil || val == nil {
-		return "", err
-	}
-	if s, ok := val.(string); ok {
-		return s, nil
-	}
-	return "", nil
+func (t *SameTokenTemplate) getTokenFromStorage(ctx context.Context, key string) (string, error) {
+	return t.store.Get(ctx, key)
 }

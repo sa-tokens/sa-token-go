@@ -1,6 +1,7 @@
 package gf
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/gogf/gf/v2/net/ghttp"
@@ -13,9 +14,11 @@ type GFContext struct {
 }
 
 // Get implements adapter.RequestContext.
-func (g *GFContext) Get(key string) (interface{}, bool) {
-	v := g.c.Get(key)
-	return v, v.IsNil()
+func (g *GFContext) Get(key string) (any, bool) {
+	// Set stores context variables, so read those, not request parameters.
+	// Set 写入的是上下文变量，这里读的也必须是它，而不是请求参数。
+	v := g.c.GetCtxVar(key)
+	return v.Val(), !v.IsNil()
 }
 
 // GetClientIP implements adapter.RequestContext.
@@ -26,6 +29,11 @@ func (g *GFContext) GetClientIP() string {
 // GetCookie implements adapter.RequestContext.
 func (g *GFContext) GetCookie(key string) string {
 	return g.c.Cookie.Get(key).String()
+}
+
+// Context returns the context of the request | 返回请求的 context
+func (g *GFContext) Context() context.Context {
+	return g.c.Context()
 }
 
 // GetHeader implements adapter.RequestContext.
@@ -49,7 +57,7 @@ func (g *GFContext) GetQuery(key string) string {
 }
 
 // Set implements adapter.RequestContext.
-func (g *GFContext) Set(key string, value interface{}) {
+func (g *GFContext) Set(key string, value any) {
 	g.c.SetCtxVar(key, value)
 }
 
@@ -139,17 +147,7 @@ func (g *GFContext) SetCookieWithOptions(options *adapter.CookieOptions) {
 
 // GetString implements adapter.RequestContext.
 func (g *GFContext) GetString(key string) string {
-	v := g.c.Get(key)
-	return v.String()
-}
-
-// MustGet implements adapter.RequestContext.
-func (g *GFContext) MustGet(key string) any {
-	v := g.c.Get(key)
-	if v.IsNil() {
-		panic("key not found: " + key)
-	}
-	return v
+	return g.c.GetCtxVar(key).String()
 }
 
 // Abort implements adapter.RequestContext.

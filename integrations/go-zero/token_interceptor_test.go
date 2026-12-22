@@ -62,7 +62,7 @@ func TestTokenInterceptor_QueryToken(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.TokenName = "satoken"
 	cfg.IsReadHeader = false
-	cfg.IsReadBody = false
+	cfg.IsReadQuery = true
 	cfg.IsReadCookie = false
 	mgr := core.NewManager(st, cfg)
 	p := NewPlugin(mgr)
@@ -93,7 +93,7 @@ func TestAuthMiddleware_ValidToken(t *testing.T) {
 	mgr := core.NewManager(st, cfg)
 	p := NewPlugin(mgr)
 
-	token, _ := mgr.Login("user1")
+	token, _ := mgr.Login(t.Context(), "user1")
 
 	handler := p.AuthMiddleware()(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -136,8 +136,8 @@ func TestPermissionRequired_Valid(t *testing.T) {
 	mgr := core.NewManager(st, cfg)
 	p := NewPlugin(mgr)
 
-	token, _ := mgr.Login("user1")
-	mgr.SetPermissions("user1", []string{"admin:write"})
+	token, _ := mgr.Login(t.Context(), "user1")
+	mgr.SetPermissions(t.Context(), "user1", []string{"admin:write"})
 
 	handler := p.PermissionRequired("admin:write")(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -160,7 +160,7 @@ func TestPermissionRequired_Denied(t *testing.T) {
 	mgr := core.NewManager(st, cfg)
 	p := NewPlugin(mgr)
 
-	token, _ := mgr.Login("user1")
+	token, _ := mgr.Login(t.Context(), "user1")
 
 	handler := p.PermissionRequired("admin:write")(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -183,8 +183,8 @@ func TestRoleRequired_Valid(t *testing.T) {
 	mgr := core.NewManager(st, cfg)
 	p := NewPlugin(mgr)
 
-	token, _ := mgr.Login("user1")
-	mgr.SetRoles("user1", []string{"Admin"})
+	token, _ := mgr.Login(t.Context(), "user1")
+	mgr.SetRoles(t.Context(), "user1", []string{"Admin"})
 
 	handler := p.RoleRequired("Admin")(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -207,7 +207,7 @@ func TestRoleRequired_Denied(t *testing.T) {
 	mgr := core.NewManager(st, cfg)
 	p := NewPlugin(mgr)
 
-	token, _ := mgr.Login("user1")
+	token, _ := mgr.Login(t.Context(), "user1")
 
 	handler := p.RoleRequired("Admin")(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -230,7 +230,7 @@ func TestGetSaToken_WithValidContext(t *testing.T) {
 	mgr := core.NewManager(st, cfg)
 	p := NewPlugin(mgr)
 
-	token, _ := mgr.Login("user1")
+	token, _ := mgr.Login(t.Context(), "user1")
 
 	var capturedCtx *core.SaTokenContext
 	handler := p.AuthMiddleware()(func(w http.ResponseWriter, r *http.Request) {

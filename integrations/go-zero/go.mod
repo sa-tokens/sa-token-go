@@ -3,9 +3,9 @@ module github.com/sa-tokens/sa-token-go/integrations/go-zero
 go 1.26.0
 
 require (
-	github.com/sa-tokens/sa-token-go/core v0.2.4
-	github.com/sa-tokens/sa-token-go/storage/memory v0.2.4
-	github.com/sa-tokens/sa-token-go/stputil v0.2.4
+	github.com/sa-tokens/sa-token-go/core v0.3.0
+	github.com/sa-tokens/sa-token-go/storage/memory v0.3.0
+	github.com/sa-tokens/sa-token-go/stputil v0.3.0
 	github.com/stretchr/testify v1.12.1
 	github.com/zeromicro/go-zero v1.11.0
 )

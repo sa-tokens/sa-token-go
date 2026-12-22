@@ -7,8 +7,8 @@ import (
 type ctxKeySwitch struct{}
 
 // SwitchTo derives a child context that temporarily impersonates loginID | 临时切换身份
-func SwitchTo(parent context.Context, loginID interface{}) context.Context {
-	return context.WithValue(parent, ctxKeySwitch{}, toString(loginID))
+func SwitchTo[T LoginID](parent context.Context, loginID T) context.Context {
+	return context.WithValue(parent, ctxKeySwitch{}, idString(loginID))
 }
 
 // IsSwitch reports whether ctx carries a switched loginId | 是否处于切换状态
@@ -26,6 +26,6 @@ func GetSwitchLoginID(ctx context.Context) string {
 }
 
 // SwitchToFunc runs fn with a switched-identity child context | lambda 切换
-func SwitchToFunc(parent context.Context, loginID interface{}, fn func(ctx context.Context) error) error {
+func SwitchToFunc[T LoginID](parent context.Context, loginID T, fn func(ctx context.Context) error) error {
 	return fn(SwitchTo(parent, loginID))
 }

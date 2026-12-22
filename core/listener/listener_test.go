@@ -23,12 +23,12 @@ func TestManager_RegisterAndTrigger(t *testing.T) {
 
 func TestManager_RegisterFunc(t *testing.T) {
 	m := NewManager()
-	var count int32
+	var count atomic.Int32
 	m.RegisterFunc(EventLogin, func(data *EventData) {
-		atomic.AddInt32(&count, 1)
+		count.Add(1)
 	})
 	m.TriggerSync(&EventData{Event: EventLogin})
-	assert.Equal(t, int32(1), atomic.LoadInt32(&count))
+	assert.Equal(t, int32(1), count.Load())
 }
 
 func TestManager_Priority(t *testing.T) {
@@ -60,23 +60,23 @@ func TestManager_Priority(t *testing.T) {
 
 func TestManager_AsyncTrigger(t *testing.T) {
 	m := NewManager()
-	var count int32
+	var count atomic.Int32
 	m.RegisterFunc(EventLogin, func(data *EventData) {
-		atomic.AddInt32(&count, 1)
+		count.Add(1)
 	})
 	m.Trigger(&EventData{Event: EventLogin})
 	m.Wait()
-	assert.Equal(t, int32(1), atomic.LoadInt32(&count))
+	assert.Equal(t, int32(1), count.Load())
 }
 
 func TestManager_SyncTrigger(t *testing.T) {
 	m := NewManager()
-	var count int32
+	var count atomic.Int32
 	m.RegisterFuncWithConfig(EventLogin, func(data *EventData) {
-		atomic.AddInt32(&count, 1)
+		count.Add(1)
 	}, ListenerConfig{Async: false})
 	m.TriggerSync(&EventData{Event: EventLogin})
-	assert.Equal(t, int32(1), atomic.LoadInt32(&count))
+	assert.Equal(t, int32(1), count.Load())
 }
 
 func TestManager_Unregister(t *testing.T) {

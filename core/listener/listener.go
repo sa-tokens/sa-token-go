@@ -2,6 +2,8 @@ package listener
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 )
@@ -30,6 +32,11 @@ const (
 
 	// EventRenew fired when a token is renewed | Token续期事件
 	EventRenew Event = "renew"
+
+	// EventRefresh fires when a refresh token is exchanged for a new access
+	// token. It is unrelated to EventRenew, which extends the lifetime of a token.
+	// EventRefresh 在刷新令牌换得新访问令牌时触发；与延长 Token 有效期的 EventRenew 无关。
+	EventRefresh Event = "refresh"
 
 	// EventCreateSession fired when a new session is created | Session创建事件
 	EventCreateSession Event = "createSession"
@@ -117,10 +124,9 @@ type Manager struct {
 func NewManager() *Manager {
 	return &Manager{
 		listeners: make(map[Event][]listenerEntry),
-		panicHandler: func(event Event, data *EventData, recovered any) {
-			// Default panic handler: log but don't crash | 默认panic处理器：记录日志但不崩溃
-			fmt.Printf("sa-token: listener panic recovered: event=%s, panic=%v\n", event, recovered)
-		},
+		// Panics are recovered and dropped until SetPanicHandler is called.
+		// 在调用 SetPanicHandler 之前，panic 被恢复后丢弃。
+		panicHandler:  nil,
 		enabledEvents: nil, // All events enabled by default | 默认启用所有事件
 		filters:       make([]EventFilter, 0),
 		stats: &EventStats{
@@ -170,12 +176,8 @@ func (m *Manager) GetStats() EventStats {
 		LastTriggered:  make(map[Event]time.Time),
 	}
 
-	for event, count := range m.stats.EventCounts {
-		stats.EventCounts[event] = count
-	}
-	for event, t := range m.stats.LastTriggered {
-		stats.LastTriggered[event] = t
-	}
+	maps.Copy(stats.EventCounts, m.stats.EventCounts)
+	maps.Copy(stats.LastTriggered, m.stats.LastTriggered)
 
 	return stats
 }
@@ -230,6 +232,13 @@ func (m *Manager) IsEventEnabled(event Event) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	return m.enabledLocked(event)
+}
+
+// enabledLocked is IsEventEnabled for a caller that already holds the lock.
+// Locking again would deadlock when a writer is waiting.
+// enabledLocked 供已持锁的调用方使用；重复加读锁在有写者排队时会死锁。
+func (m *Manager) enabledLocked(event Event) bool {
 	if m.enabledEvents == nil {
 		return true // All events enabled
 	}
@@ -319,10 +328,10 @@ func (m *Manager) sortListeners(event Event) {
 // Trigger dispatches an event to all registered listeners
 func (m *Manager) Trigger(data *EventData) {
 	m.mu.RLock()
-
-	// Check if event is enabled
-	if !m.IsEventEnabled(data.Event) {
-		m.mu.RUnlock()
+	enabled := m.enabledLocked(data.Event)
+	filters := slices.Clone(m.filters)
+	m.mu.RUnlock()
+	if !enabled {
 		return
 	}
 
@@ -331,35 +340,26 @@ func (m *Manager) Trigger(data *EventData) {
 		data.Timestamp = time.Now().Unix()
 	}
 
-	// Apply filters
-	for _, filter := range m.filters {
+	// Filters are user code and run without the lock, so they may call back into
+	// the manager.
+	// 过滤器是用户代码，在锁外执行，因此可以回调本管理器。
+	for _, filter := range filters {
 		if !filter(data) {
-			m.mu.RUnlock()
 			return // Event filtered out
 		}
 	}
 
-	// Update statistics
+	// The statistics are written here, so this needs the write lock.
+	// 这里要写统计字段，必须持写锁。
+	m.mu.Lock()
 	if m.enableStats {
 		m.stats.TotalTriggered++
 		m.stats.EventCounts[data.Event]++
 		m.stats.LastTriggered[data.Event] = time.Now()
 	}
-
-	// Collect listeners to call
-	var listenersToCall []listenerEntry
-
-	// Event-specific listeners
-	if listeners, ok := m.listeners[data.Event]; ok {
-		listenersToCall = append(listenersToCall, listeners...)
-	}
-
-	// Wildcard listeners
-	if listeners, ok := m.listeners[EventAll]; ok {
-		listenersToCall = append(listenersToCall, listeners...)
-	}
-
-	m.mu.RUnlock()
+	// Event-specific listeners first, then wildcard ones | 先具体事件监听器，再通配监听器
+	listenersToCall := slices.Concat(m.listeners[data.Event], m.listeners[EventAll])
+	m.mu.Unlock()
 
 	// Execute listeners
 	for _, entry := range listenersToCall {

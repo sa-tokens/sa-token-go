@@ -15,13 +15,29 @@ import (
     "github.com/sa-tokens/sa-token-go/storage/memory"
 )
 
-func init() {
-    stputil.SetManager(
-        core.NewBuilder().
-            Storage(memory.NewStorage()).
-            Build(),
-    )
+func main() {
+    mgr, err := core.New(memory.NewStorage())
+    if err != nil {
+        log.Fatal(err)
+    }
+    stputil.SetManager(mgr)
 }
+```
+
+## 标识类型、未初始化与多账号体系
+
+包级函数的 `loginID` 受 `LoginID` 约束（`string` 与各种整数类型）；`StpLogic` 的方法收 `string`。
+没有安装 Manager 时返回 `errs.ErrNotInitialized`，不返回 `error` 的调用返回零值，不会 `panic`。
+
+```go
+stputil.Register("admin", adminMgr)
+token, err := stputil.Type("admin").Login("1")
+
+// 取消与超时
+token, err = stputil.WithContext(ctx).Login("1000")
+
+// 中间件放行后，业务代码直接取登录 ID
+loginID, ok := stputil.FromContext(r.Context())
 ```
 
 ## 新增能力（计划更新）
@@ -36,7 +52,7 @@ func init() {
 - 二级认证（Safe）：
   - `OpenSafe` / `CheckSafe` / `IsSafe` / `CloseSafe` / `GetSafeTime`
 - 分级封禁：
-  - `DisableLevel` / `GetDisableLevel` / `CheckDisableLevel` / `UntieDisableServices`
+  - `DisableLevel` / `GetDisableLevel` / `CheckDisableLevel` / `UntieDisable`
 - 顶号下线、终端与检索：
   - `Replaced` / `ReplacedByToken`
   - `GetTerminalListByLoginID` / `GetTerminalInfo`
@@ -51,7 +67,7 @@ func init() {
 
 **签名**：
 ```go
-func Login(loginID interface{}, device ...string) (string, error)
+func Login[T LoginID](loginID T, device ...string) (string, error)
 ```
 
 **参数**：
@@ -121,7 +137,7 @@ loginID, err := stputil.GetLoginID(token)
 
 **签名**：
 ```go
-func Logout(loginID interface{}, device ...string) error
+func Logout[T LoginID](loginID T, device ...string) error
 ```
 
 **参数**：
@@ -140,7 +156,7 @@ stputil.Logout(1000, "mobile")
 
 **签名**：
 ```go
-func Kickout(loginID interface{}, device ...string) error
+func Kickout[T LoginID](loginID T, device ...string) error
 ```
 
 **参数**：
@@ -159,7 +175,7 @@ stputil.Kickout(1000, "mobile")
 
 **签名**：
 ```go
-func Replaced(loginID interface{}, device ...string) error
+func Replaced[T LoginID](loginID T, device ...string) error
 func ReplacedByToken(tokenValue string) error
 ```
 
@@ -195,8 +211,8 @@ loginID, err := stputil.GetLoginIDFromCtx(ctx)
 
 **签名**：
 ```go
-func SwitchTo(parent context.Context, loginID interface{}) context.Context
-func SwitchToFunc(parent context.Context, loginID interface{}, fn func(ctx context.Context) error) error
+func SwitchTo[T LoginID](parent context.Context, loginID T) context.Context
+func SwitchToFunc[T LoginID](parent context.Context, loginID T, fn func(ctx context.Context) error) error
 func GetSwitchLoginID(ctx context.Context) string
 func IsSwitch(ctx context.Context) bool
 ```
@@ -216,21 +232,21 @@ func GetSafeTime(tokenValue, service string) (int64, error)
 
 **签名**：
 ```go
-func DisableLevel(loginID interface{}, service string, level int, duration time.Duration) error
-func GetDisableLevel(loginID interface{}, service string) int
-func IsDisableLevel(loginID interface{}, service string, level int) bool
-func CheckDisableLevel(loginID interface{}, service string, level int) error
-func UntieDisableServices(loginID interface{}, services ...string) error
+func DisableLevel[T LoginID](loginID T, service string, level int, duration time.Duration) error
+func GetDisableLevel[T LoginID](loginID T, service string) int
+func IsDisableLevel[T LoginID](loginID T, service string, level int) bool
+func CheckDisableLevel[T LoginID](loginID T, service string, level int) error
+func UntieDisable[T LoginID](loginID T, services ...string) error
 ```
 
 ## 终端与检索 API
 
 **签名**：
 ```go
-func GetTerminalListByLoginID(loginID interface{}, device ...string) ([]string, error)
+func GetTerminalListByLoginID[T LoginID](loginID T, device ...string) ([]string, error)
 func GetTerminalInfo(tokenValue string) (*manager.TokenInfo, error)
-func IsTrustDeviceID(loginID interface{}, deviceID string) bool
-func AddTrustDeviceID(loginID interface{}, deviceID string) error
+func IsTrustDeviceID[T LoginID](loginID T, deviceID string) bool
+func AddTrustDeviceID[T LoginID](loginID T, deviceID string) error
 
 func SearchTokenValue(keyword string, start, size int, asc bool) ([]string, error)
 func SearchSessionID(keyword string, start, size int, asc bool) ([]string, error)
@@ -245,7 +261,7 @@ func SearchTokenSessionID(keyword string, start, size int, asc bool) ([]string, 
 
 **签名**：
 ```go
-func SetPermissions(loginID interface{}, permissions []string) error
+func SetPermissions[T LoginID](loginID T, permissions []string) error
 ```
 
 **参数**：
@@ -267,7 +283,7 @@ stputil.SetPermissions(1000, []string{
 
 **签名**：
 ```go
-func HasPermission(loginID interface{}, permission string) bool
+func HasPermission[T LoginID](loginID T, permission string) bool
 ```
 
 **参数**：
@@ -290,7 +306,7 @@ if stputil.HasPermission(1000, "user:read") {
 
 **签名**：
 ```go
-func HasPermissionsAnd(loginID interface{}, permissions []string) bool
+func HasPermissionsAnd[T LoginID](loginID T, permissions []string) bool
 ```
 
 **示例**：
@@ -306,7 +322,7 @@ if stputil.HasPermissionsAnd(1000, []string{"user:read", "user:write"}) {
 
 **签名**：
 ```go
-func HasPermissionsOr(loginID interface{}, permissions []string) bool
+func HasPermissionsOr[T LoginID](loginID T, permissions []string) bool
 ```
 
 **示例**：
@@ -324,7 +340,7 @@ if stputil.HasPermissionsOr(1000, []string{"admin", "super"}) {
 
 **签名**：
 ```go
-func SetRoles(loginID interface{}, roles []string) error
+func SetRoles[T LoginID](loginID T, roles []string) error
 ```
 
 **示例**：
@@ -338,7 +354,7 @@ stputil.SetRoles(1000, []string{"admin", "manager"})
 
 **签名**：
 ```go
-func HasRole(loginID interface{}, role string) bool
+func HasRole[T LoginID](loginID T, role string) bool
 ```
 
 **示例**：
@@ -369,7 +385,7 @@ stputil.HasRolesOr(1000, []string{"admin", "super"})
 
 **签名**：
 ```go
-func Disable(loginID interface{}, duration time.Duration) error
+func Disable[T LoginID](loginID T, duration time.Duration) error
 ```
 
 **参数**：
@@ -388,7 +404,7 @@ stputil.Disable(1000, 0)            // 永久封禁
 
 **签名**：
 ```go
-func IsDisable(loginID interface{}) bool
+func IsDisable[T LoginID](loginID T) bool
 ```
 
 **示例**：
@@ -404,7 +420,7 @@ if stputil.IsDisable(1000) {
 
 **签名**：
 ```go
-func Untie(loginID interface{}) error
+func Untie[T LoginID](loginID T) error
 ```
 
 **示例**：
@@ -418,7 +434,7 @@ stputil.Untie(1000)
 
 **签名**：
 ```go
-func GetDisableTime(loginID interface{}) (int64, error)
+func GetDisableTime[T LoginID](loginID T) (int64, error)
 ```
 
 **返回**：
@@ -438,7 +454,7 @@ fmt.Printf("剩余封禁时间: %d秒\n", remaining)
 
 **签名**：
 ```go
-func GetSession(loginID interface{}) (*Session, error)
+func GetSession[T LoginID](loginID T) (*Session, error)
 ```
 
 **示例**：
@@ -460,7 +476,7 @@ age := sess.GetInt("age")
 
 **签名**：
 ```go
-func DeleteSession(loginID interface{}) error
+func DeleteSession[T LoginID](loginID T) error
 ```
 
 **示例**：
@@ -517,7 +533,7 @@ stputil.SetTokenTag(token, "admin-panel")
 
 **签名**：
 ```go
-func GetTokenValueList(loginID interface{}) ([]string, error)
+func GetTokenValueList[T LoginID](loginID T) ([]string, error)
 ```
 
 **示例**：
@@ -532,7 +548,7 @@ fmt.Printf("该账号有 %d 个Token\n", len(tokens))
 
 **签名**：
 ```go
-func GetSessionCount(loginID interface{}) (int, error)
+func GetSessionCount[T LoginID](loginID T) (int, error)
 ```
 
 **示例**：

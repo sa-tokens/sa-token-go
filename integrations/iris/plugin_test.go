@@ -1,7 +1,6 @@
 package iris
 
 import (
-	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -80,7 +79,7 @@ func TestAuthMiddleware_OK(t *testing.T) {
 		_ = c.JSON(map[string]string{"ok": "1"})
 	})
 
-	token, err := mgr.Login("u-1", "default")
+	token, err := mgr.Login(t.Context(), "u-1", "default")
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodGet, "/api", nil)
 	req.Header.Set("Authorization", token)
@@ -121,7 +120,7 @@ func TestPathAuthMiddleware_AllowWhenLoggedIn(t *testing.T) {
 		_ = c.JSON(map[string]string{"ok": "1"})
 	})
 
-	token, err := mgr.Login("u-2", "default")
+	token, err := mgr.Login(t.Context(), "u-2", "default")
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodGet, "/admin/secret", nil)
 	req.Header.Set("Authorization", token)
@@ -159,7 +158,7 @@ func TestPermissionRequired_Denied(t *testing.T) {
 		_ = c.JSON(map[string]string{"ok": "1"})
 	})
 
-	token, err := mgr.Login("u-3", "default")
+	token, err := mgr.Login(t.Context(), "u-3", "default")
 	require.NoError(t, err)
 	require.NoError(t, stputil.SetPermissions("u-3", []string{"user:read"}))
 
@@ -178,7 +177,7 @@ func TestRoleRequired_OK(t *testing.T) {
 		_ = c.JSON(map[string]string{"ok": "1"})
 	})
 
-	token, err := mgr.Login("u-4", "default")
+	token, err := mgr.Login(t.Context(), "u-4", "default")
 	require.NoError(t, err)
 	require.NoError(t, stputil.SetRoles("u-4", []string{"admin"}))
 
@@ -186,37 +185,6 @@ func TestRoleRequired_OK(t *testing.T) {
 	req.Header.Set("Authorization", token)
 	w := serve(t, app, req)
 	assert.Equal(t, http.StatusOK, w.Code)
-}
-
-// ===== LoginHandler =====
-
-// TestLoginHandler_RejectEmptyUsername: empty username -> 400.
-// TestLoginHandler_RejectEmptyUsername：用户名为空应返回 400。
-func TestLoginHandler_RejectEmptyUsername(t *testing.T) {
-	p, _ := newTestPlugin(t)
-	app := buildApp(t)
-	app.Post("/login", p.LoginHandler)
-
-	body := bytes.NewBufferString(`{"username":"","password":"x"}`)
-	req := httptest.NewRequest(http.MethodPost, "/login", body)
-	req.Header.Set("Content-Type", "application/json")
-	w := serve(t, app, req)
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-// TestLoginHandler_Success: non-empty username -> 200 with token in body.
-// TestLoginHandler_Success：用户名非空应返回 200，且响应体包含 token 字段。
-func TestLoginHandler_Success(t *testing.T) {
-	p, _ := newTestPlugin(t)
-	app := buildApp(t)
-	app.Post("/login", p.LoginHandler)
-
-	body := bytes.NewBufferString(`{"username":"u-5","password":"x"}`)
-	req := httptest.NewRequest(http.MethodPost, "/login", body)
-	req.Header.Set("Content-Type", "application/json")
-	w := serve(t, app, req)
-	assert.Equal(t, http.StatusOK, w.Code)
-	assert.Contains(t, w.Body.String(), `"token"`)
 }
 
 // ===== GetClientIP =====
@@ -246,23 +214,4 @@ func TestGetClientIP_FallbackRemoteAddr(t *testing.T) {
 	req.RemoteAddr = "9.9.9.9:1234"
 	w := serve(t, app, req)
 	assert.Equal(t, "9.9.9.9", w.Body.String())
-}
-
-// ===== getHTTPStatusFromCode =====
-
-// TestHTTPStatusMapping: business codes should map to expected HTTP status codes.
-// TestHTTPStatusMapping：业务码到 HTTP 状态码的映射应符合预期。
-func TestHTTPStatusMapping(t *testing.T) {
-	cases := map[int]int{
-		core.CodeNotLogin:         http.StatusUnauthorized,
-		core.CodeTokenInvalid:     http.StatusUnauthorized,
-		core.CodeAccountDisabled:  http.StatusForbidden,
-		core.CodePermissionDenied: http.StatusForbidden,
-		core.CodeBadRequest:       http.StatusBadRequest,
-		core.CodeNotFound:         http.StatusNotFound,
-		core.CodeServerError:      http.StatusInternalServerError,
-	}
-	for code, want := range cases {
-		assert.Equal(t, want, getHTTPStatusFromCode(code), "code=%d", code)
-	}
 }

@@ -1,295 +1,112 @@
 [English](architecture.md) | 中文文档
 
-# 架构设计
+# 架构设计（v0.3）
 
-## 总体架构
-
-```
-┌─────────────────────────────────────────┐
-│         应用层 (Your Application)        │
-└──────────────┬──────────────────────────┘
-               │
-       ┌───────┴────────┐
-       │                │
-       ↓                ↓
-┌─────────────┐  ┌─────────────┐
-│ 框架集成层   │  │  全局工具类  │
-│ Gin/Echo/   │  │  StpUtil    │
-│ Fiber/v3/Chi│  │             │
-└──────┬──────┘  └──────┬──────┘
-       │                │
-       └───────┬────────┘
-               ↓
-┌──────────────────────────────┐
-│        核心层 (Core)          │
-│  - Manager (认证管理器)       │
-│  - Session (会话管理)         │
-│  - Token (Token生成)          │
-│  - Builder (构建器)           │
-└──────────────┬───────────────┘
-               │
-       ┌───────┴────────┐
-       │                │
-       ↓                ↓
-┌─────────────┐  ┌─────────────┐
-│  存储层      │  │  适配器层    │
-│  Memory/    │  │  接口定义    │
-│  Redis      │  │             │
-└─────────────┘  └─────────────┘
-```
-
-## 模块划分
-
-### 1. 核心层 (core/)
-
-**职责**：提供认证授权的核心功能
-
-**主要组件**：
-- `Manager` - 认证管理器
-- `Session` - 会话管理
-- `Token` - Token生成器
-- `Builder` - 构建器
-- `StpUtil` - 全局工具类
-- `Listener` - 事件监听器
-
-**依赖**：
-- 仅依赖标准库和少量工具库（jwt, uuid）
-- 不依赖任何Web框架
-- 不依赖具体存储实现
-
-### 2. 存储层 (storage/)
-
-**职责**：提供数据存储实现
-
-**实现**：
-- `Memory` - 内存存储（开发环境）
-- `Redis` - Redis存储（生产环境）
-
-**接口**：
-```go
-type Storage interface {
-    Set(key string, value interface{}, expiration time.Duration) error
-    Get(key string) (interface{}, error)
-    Delete(key string) error
-    Exists(key string) bool
-    Expire(key string, expiration time.Duration) error
-    // ...
-}
-```
-
-### 3. 框架集成层 (integrations/)
-
-**职责**：提供Web框架集成
-
-**实现**：
-- `Gin` - Gin框架集成（包含注解；支持权限组×角色组 AND/OR）
-- `Echo` - Echo框架集成
-- `Fiber` - Fiber v2 框架集成
-- `Fiber v3` - Fiber v3 框架集成（`integrations/fiberv3`）
-- `Chi` - Chi框架集成
-- `GoFrame` / `Kratos` / `Hertz` / `Iris` / `go-zero` - 其他框架集成
-
-**功能**：
-- 中间件适配
-- 上下文适配
-- 注解装饰器（Gin 等；Gin 另支持 `CheckPermissionRoleAnd` / `CheckPermissionRoleOr`）
-
-## 设计模式
-
-### 1. Builder模式
-
-```go
-manager := core.NewBuilder().
-    Storage(storage).
-    TokenName("Authorization").
-    Timeout(86400).
-    Build()
-```
-
-**优势**：
-- 链式调用，代码简洁
-- 参数可选，灵活配置
-- 类型安全
-
-### 2. 适配器模式
-
-```go
-// Storage适配器
-type Storage interface {
-    Set(key string, value interface{}, expiration time.Duration) error
-    Get(key string) (interface{}, error)
-    // ...
-}
-
-// 不同实现
-type MemoryStorage struct { ... }
-type RedisStorage struct { ... }
-```
-
-**优势**：
-- 解耦存储实现
-- 易于扩展新存储
-- 统一接口
-
-### 3. 装饰器模式
-
-```go
-r.GET("/admin", sagin.CheckPermission("admin"), handler)
-```
-
-**优势**：
-- 代码清晰直观
-- 易于组合
-- 类似Java注解
-
-### 4. 单例模式
-
-```go
-// StpUtil全局工具类
-var StpUtil = struct {
-    Login    func(interface{}, ...string) (string, error)
-    Logout   func(interface{}, ...string) error
-    // ...
-}
-```
-
-**优势**：
-- 全局可用
-- 无需传递
-- 简化API
-
-## 数据流转
-
-### 登录流程
+## 分层
 
 ```
-用户请求
-  ↓
-Login(loginID)
-  ↓
-1. 检查账号是否被封禁
-  ↓
-2. 互斥登录检查（如果配置）
-  ↓
-3. 生成Token
-  ↓
-4. 保存Token信息到Storage
-  ↓
-5. 创建Session
-  ↓
-6. 返回Token
-```
-
-### Token验证流程
-
-```
-用户请求
-  ↓
-IsLogin(token)
-  ↓
-1. 检查Token存在
-  ↓
-2. 检查活跃超时（如果配置）
-  ↓
-3. 异步续签（如果开启AutoRenew）
-  ├─→ goroutine
-  │     ↓
-  │   延长过期时间
-  │     ↓
-  │   更新活跃时间
+应用代码
   │
-  └─→ 立即返回true
+  ├── integrations/<框架>      请求适配 + 中间件（10 个框架）
+  │      │
+  │      └── core/httpx        与框架无关的鉴权判定、错误到 HTTP 的映射
+  │
+  ├── stputil                  包级门面（生成的转发代码）
+  │
+  └── core/manager.Manager     对外门面：只做装配与委托
+         │
+         ├── core/internal/auth      登录、续期、撤销、账号终端索引
+         ├── core/internal/authz     权限与角色匹配
+         ├── core/internal/disable   账号与分级封禁
+         ├── core/internal/renew     异步续期调度
+         └── core/security · core/oauth2 · core/session
+                    │
+                 core/store          键布局与存储语义
+                    │
+                 adapter.Storage     驱动接口（memory、redis、自定义）
 ```
 
-### 权限验证流程
+依赖只能自上而下。`core` 不依赖任何 Web 框架和具体存储实现；
+`plugins` 与 `integrations` 是独立模块，不能导入 `core/internal/*`。
 
-```
-请求
-  ↓
-CheckPermission装饰器
-  ↓
-1. 获取Token
-  ↓
-2. 检查登录（调用IsLogin）
-  ↓
-3. 获取登录ID
-  ↓
-4. 获取权限列表
-  ↓
-5. 匹配权限（支持通配符）
-  ├─→ 有权限：继续
-  └─→ 无权限：返回403
-```
-
-## 异步续签设计
-
-### 核心思想
-
-在`IsLogin()`方法中，将续签操作异步执行，避免阻塞主流程。
-
-### 实现
+## 实例的构造与关闭
 
 ```go
-if m.config.AutoRenew && m.config.Timeout > 0 {
-    go func() {
-        // 异步执行
-        m.storage.Expire(tokenKey, expiration)
-        
-        info, _ := m.getTokenInfo(tokenValue)
-        if info != nil {
-            info.ActiveTime = time.Now().Unix()
-            m.saveTokenInfo(tokenValue, info, expiration)
-        }
-    }()
+mgr, err := core.New(storage,
+    core.WithConfig(cfg),
+    core.WithLogger(slog.Default()),
+)
+if err != nil {
+    return err // 配置无效时在这里发现，而不是运行中
 }
-return true  // 立即返回
+defer mgr.Close(context.Background())
 ```
 
-### 优势
+`core.NewBuilder()...Build()` 返回 `(*Manager, error)`。库默认不打印任何内容，日志只写到传入的 `*slog.Logger`。
 
-- 响应速度提升 400%
-- QPS从 2000 → 10000
-- 用户体验更流畅
-- 无阻塞延迟
+## 存储
 
-详见：[自动续签设计](auto-renew.md)
-
-## 数据存储结构
-
-### Storage键结构
-
-```
-satoken:token:{tokenValue}      → TokenInfo (JSON)
-satoken:account:{loginID}:{device} → tokenValue
-satoken:session:{loginID}       → Session (JSON)
-satoken:disable:{loginID}       → "1"
-```
-
-### TokenInfo结构
+驱动实现 `adapter.Storage`：值只用 `string`，每个方法首参是 `context.Context`，
+缺失的键返回 `adapter.ErrNotFound`。`SetNX`、`GetDel` 必须是原子的，一次性凭证依赖它们。
 
 ```go
-type TokenInfo struct {
-    LoginID    string  // 登录ID
-    Device     string  // 设备类型
-    CreateTime int64   // 创建时间
-    ActiveTime int64   // 最后活跃时间
-    Tag        string  // Token标签
-}
+Get / Set / SetNX / SetKeepTTL / GetDel / Delete / Exists / Expire / TTL / Scan / Ping
 ```
 
-### Session结构
+支持集合操作的驱动可以另外实现 `adapter.SetStore`（`SAdd`、`SRem`、`SMembers`），
+账号终端索引会使用它；不支持时退回扫描。新驱动请用 `core/adapter/storagetest` 做一致性验证。
 
-```go
-type Session struct {
-    ID         string                   // Session ID
-    CreateTime int64                    // 创建时间
-    Data       map[string]interface{}   // 数据
-}
+只实现了 v0.2 接口的驱动用 `adapter.FromLegacy` 包装。
+
+## 键布局
+
+所有键都由 `core/internal/keys` 生成，默认前缀 `satoken:`。
+
+| 键 | 内容 |
+|---|---|
+| `satoken:token:<token>` | TokenInfo（JSON），或撤销状态标记 |
+| `satoken:account:<loginID>:<device>` | 该设备当前的 Token |
+| `satoken:terminal:<loginID>` | 该账号在线 Token 的集合 |
+| `satoken:session:<loginID>` | Account-Session |
+| `satoken:disable:<loginID>` | 封禁标记 |
+
+## 主要流程
+
+**登录**：校验标识 → 检查封禁 → 处理并发登录与登录数上限 → 写 Token 记录 → 加入终端索引 → 写账号键 → 建立 Session。
+
+**校验**：读 Token 记录 → 判断撤销状态与活跃超时 → 满足条件时异步续期（不受请求取消影响）。
+
+**撤销**（登出、踢下线、顶号）：改写或删除 Token 记录 → 账号键仍指向该 Token 时删除 → 移出终端索引。
+任何一步的存储错误都会返回给调用方。
+
+## context 与取消
+
+所有访问存储的方法首参为 `ctx`。读取随 `ctx` 取消而停止；需要写多个键的操作一旦开始就执行到底。
+
+## HTTP 层
+
+框架适配器只负责实现 `adapter.RequestContext`、写响应。判定由 `core/httpx` 完成，返回 `Decision`
+（是否放行、HTTP 状态、业务码、消息、登录 ID）。5xx 错误不向客户端回显细节。
+放行后中间件把登录 ID 写入请求 `ctx`，业务代码用 `stputil.FromContext(ctx)` 读取。
+
+## stputil 与代码生成
+
+手写部分只有实例管理、账号体系注册表和少量组合调用；其余由
+`stputil/internal/genfacade` 从 `Manager` 的方法生成（含各框架的 `zz_generated_export.go`）。
+修改 `Manager` 后执行：
+
+```bash
+cd stputil && go generate ./...
 ```
+
+CI 会检查生成结果是否已提交。新增的 `Manager` 导出方法必须带中英双语注释，否则生成器报错。
+
+## 错误
+
+哨兵错误只在 `core/errs` 定义，其他包以别名引用，因此 `errors.Is` 在任意一层都成立。库代码不 `panic`。
 
 ## 下一步
 
-- [自动续签设计](auto-renew.md)
-- [模块化设计](modular.md)
-- [性能优化](performance.md)
-
+- [自动续签设计](auto-renew_zh.md)
+- [模块化设计](modular_zh.md)
+- [从 v0.2 升级](../migration/v0.3_zh.md)

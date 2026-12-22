@@ -15,13 +15,30 @@ import (
     "github.com/sa-tokens/sa-token-go/storage/memory"
 )
 
-func init() {
-    stputil.SetManager(
-        core.NewBuilder().
-            Storage(memory.NewStorage()).
-            Build(),
-    )
+func main() {
+    mgr, err := core.New(memory.NewStorage())
+    if err != nil {
+        log.Fatal(err)
+    }
+    stputil.SetManager(mgr)
 }
+```
+
+## Login id types, initialization and account systems
+
+The `loginID` of the package functions is constrained by `LoginID` (strings and all integer types);
+`StpLogic` methods take a `string`. Without a Manager, calls return `errs.ErrNotInitialized`, or the
+zero value when they return no error. Nothing panics.
+
+```go
+stputil.Register("admin", adminMgr)
+token, err := stputil.Type("admin").Login("1")
+
+// cancellation and deadlines
+token, err = stputil.WithContext(ctx).Login("1000")
+
+// after a middleware allowed the request
+loginID, ok := stputil.FromContext(r.Context())
 ```
 
 ## New Capabilities (Plan Updates)
@@ -36,7 +53,7 @@ The following APIs were added/strengthened in the recent feature plans:
 - Safe auth:
   - `OpenSafe` / `CheckSafe` / `IsSafe` / `CloseSafe` / `GetSafeTime`
 - Tiered disable:
-  - `DisableLevel` / `GetDisableLevel` / `CheckDisableLevel` / `UntieDisableServices`
+  - `DisableLevel` / `GetDisableLevel` / `CheckDisableLevel` / `UntieDisable`
 - Overrun replacement and terminal/search:
   - `Replaced` / `ReplacedByToken`
   - `GetTerminalListByLoginID` / `GetTerminalInfo`
@@ -51,7 +68,7 @@ Login and return token
 
 **Signature**:
 ```go
-func Login(loginID interface{}, device ...string) (string, error)
+func Login[T LoginID](loginID T, device ...string) (string, error)
 ```
 
 **Parameters**:
@@ -121,7 +138,7 @@ Logout
 
 **Signature**:
 ```go
-func Logout(loginID interface{}, device ...string) error
+func Logout[T LoginID](loginID T, device ...string) error
 ```
 
 **Parameters**:
@@ -140,7 +157,7 @@ Kick user offline
 
 **Signature**:
 ```go
-func Kickout(loginID interface{}, device ...string) error
+func Kickout[T LoginID](loginID T, device ...string) error
 ```
 
 **Parameters**:
@@ -159,7 +176,7 @@ Mark token(s) as replaced (overrun logout semantics).
 
 **Signature**:
 ```go
-func Replaced(loginID interface{}, device ...string) error
+func Replaced[T LoginID](loginID T, device ...string) error
 func ReplacedByToken(tokenValue string) error
 ```
 
@@ -195,8 +212,8 @@ Temporarily switch login identity in context.
 
 **Signature**:
 ```go
-func SwitchTo(parent context.Context, loginID interface{}) context.Context
-func SwitchToFunc(parent context.Context, loginID interface{}, fn func(ctx context.Context) error) error
+func SwitchTo[T LoginID](parent context.Context, loginID T) context.Context
+func SwitchToFunc[T LoginID](parent context.Context, loginID T, fn func(ctx context.Context) error) error
 func GetSwitchLoginID(ctx context.Context) string
 func IsSwitch(ctx context.Context) bool
 ```
@@ -216,21 +233,21 @@ func GetSafeTime(tokenValue, service string) (int64, error)
 
 **Signature**:
 ```go
-func DisableLevel(loginID interface{}, service string, level int, duration time.Duration) error
-func GetDisableLevel(loginID interface{}, service string) int
-func IsDisableLevel(loginID interface{}, service string, level int) bool
-func CheckDisableLevel(loginID interface{}, service string, level int) error
-func UntieDisableServices(loginID interface{}, services ...string) error
+func DisableLevel[T LoginID](loginID T, service string, level int, duration time.Duration) error
+func GetDisableLevel[T LoginID](loginID T, service string) int
+func IsDisableLevel[T LoginID](loginID T, service string, level int) bool
+func CheckDisableLevel[T LoginID](loginID T, service string, level int) error
+func UntieDisable[T LoginID](loginID T, services ...string) error
 ```
 
 ## Terminal & Search API
 
 **Signature**:
 ```go
-func GetTerminalListByLoginID(loginID interface{}, device ...string) ([]string, error)
+func GetTerminalListByLoginID[T LoginID](loginID T, device ...string) ([]string, error)
 func GetTerminalInfo(tokenValue string) (*manager.TokenInfo, error)
-func IsTrustDeviceID(loginID interface{}, deviceID string) bool
-func AddTrustDeviceID(loginID interface{}, deviceID string) error
+func IsTrustDeviceID[T LoginID](loginID T, deviceID string) bool
+func AddTrustDeviceID[T LoginID](loginID T, deviceID string) error
 
 func SearchTokenValue(keyword string, start, size int, asc bool) ([]string, error)
 func SearchSessionID(keyword string, start, size int, asc bool) ([]string, error)
@@ -245,7 +262,7 @@ Set permissions
 
 **Signature**:
 ```go
-func SetPermissions(loginID interface{}, permissions []string) error
+func SetPermissions[T LoginID](loginID T, permissions []string) error
 ```
 
 **Parameters**:
@@ -267,7 +284,7 @@ Check if has specified permission
 
 **Signature**:
 ```go
-func HasPermission(loginID interface{}, permission string) bool
+func HasPermission[T LoginID](loginID T, permission string) bool
 ```
 
 **Parameters**:
@@ -290,7 +307,7 @@ Check if has all permissions (AND logic)
 
 **Signature**:
 ```go
-func HasPermissionsAnd(loginID interface{}, permissions []string) bool
+func HasPermissionsAnd[T LoginID](loginID T, permissions []string) bool
 ```
 
 **Example**:
@@ -306,7 +323,7 @@ Check if has any permission (OR logic)
 
 **Signature**:
 ```go
-func HasPermissionsOr(loginID interface{}, permissions []string) bool
+func HasPermissionsOr[T LoginID](loginID T, permissions []string) bool
 ```
 
 **Example**:
@@ -324,7 +341,7 @@ Set roles
 
 **Signature**:
 ```go
-func SetRoles(loginID interface{}, roles []string) error
+func SetRoles[T LoginID](loginID T, roles []string) error
 ```
 
 **Example**:
@@ -338,7 +355,7 @@ Check if has specified role
 
 **Signature**:
 ```go
-func HasRole(loginID interface{}, role string) bool
+func HasRole[T LoginID](loginID T, role string) bool
 ```
 
 **Example**:
@@ -369,7 +386,7 @@ Disable account
 
 **Signature**:
 ```go
-func Disable(loginID interface{}, duration time.Duration) error
+func Disable[T LoginID](loginID T, duration time.Duration) error
 ```
 
 **Parameters**:
@@ -388,7 +405,7 @@ Check if disabled
 
 **Signature**:
 ```go
-func IsDisable(loginID interface{}) bool
+func IsDisable[T LoginID](loginID T) bool
 ```
 
 **Example**:
@@ -404,7 +421,7 @@ Untie (enable) account
 
 **Signature**:
 ```go
-func Untie(loginID interface{}) error
+func Untie[T LoginID](loginID T) error
 ```
 
 **Example**:
@@ -418,7 +435,7 @@ Get remaining disable time
 
 **Signature**:
 ```go
-func GetDisableTime(loginID interface{}) (int64, error)
+func GetDisableTime[T LoginID](loginID T) (int64, error)
 ```
 
 **Returns**:
@@ -438,7 +455,7 @@ Get session
 
 **Signature**:
 ```go
-func GetSession(loginID interface{}) (*Session, error)
+func GetSession[T LoginID](loginID T) (*Session, error)
 ```
 
 **Example**:
@@ -460,7 +477,7 @@ Delete session
 
 **Signature**:
 ```go
-func DeleteSession(loginID interface{}) error
+func DeleteSession[T LoginID](loginID T) error
 ```
 
 **Example**:
@@ -517,7 +534,7 @@ Get all tokens for an account
 
 **Signature**:
 ```go
-func GetTokenValueList(loginID interface{}) ([]string, error)
+func GetTokenValueList[T LoginID](loginID T) ([]string, error)
 ```
 
 **Example**:
@@ -532,7 +549,7 @@ Get session count for an account
 
 **Signature**:
 ```go
-func GetSessionCount(loginID interface{}) (int, error)
+func GetSessionCount[T LoginID](loginID T) (int, error)
 ```
 
 **Example**:

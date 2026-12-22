@@ -6,7 +6,7 @@ type DataLoader interface {
 }
 
 // DataGenerator optional token/code generator hook | 生成器钩子（可扩展）
-type DataGenerator interface{}
+type DataGenerator any
 
 // UserCredentialChecker validates username/password for password grant | 密码模式凭证校验
 type UserCredentialChecker interface {

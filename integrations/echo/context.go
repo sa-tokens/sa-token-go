@@ -1,7 +1,9 @@
 package echo
 
 import (
+	"context"
 	"io"
+	"maps"
 	"net/http"
 
 	"github.com/labstack/echo/v4"
@@ -17,6 +19,11 @@ type EchoContext struct {
 // NewEchoContext creates an Echo context adapter | 创建Echo上下文适配器
 func NewEchoContext(c echo.Context) adapter.RequestContext {
 	return &EchoContext{c: c}
+}
+
+// Context returns the context of the request | 返回请求的 context
+func (e *EchoContext) Context() context.Context {
+	return e.c.Request().Context()
 }
 
 // GetHeader gets request header | 获取请求头
@@ -73,12 +80,12 @@ func (e *EchoContext) GetPath() string {
 }
 
 // Set sets context value | 设置上下文值
-func (e *EchoContext) Set(key string, value interface{}) {
+func (e *EchoContext) Set(key string, value any) {
 	e.c.Set(key, value)
 }
 
 // Get gets context value | 获取上下文值
-func (e *EchoContext) Get(key string) (interface{}, bool) {
+func (e *EchoContext) Get(key string) (any, bool) {
 	value := e.c.Get(key)
 	return value, value != nil
 }
@@ -88,9 +95,7 @@ func (e *EchoContext) Get(key string) (interface{}, bool) {
 // GetHeaders implements adapter.RequestContext.
 func (e *EchoContext) GetHeaders() map[string][]string {
 	headers := make(map[string][]string)
-	for key, values := range e.c.Request().Header {
-		headers[key] = values
-	}
+	maps.Copy(headers, e.c.Request().Header)
 	return headers
 }
 
@@ -98,9 +103,7 @@ func (e *EchoContext) GetHeaders() map[string][]string {
 func (e *EchoContext) GetQueryAll() map[string][]string {
 	query := e.c.Request().URL.Query()
 	params := make(map[string][]string)
-	for key, values := range query {
-		params[key] = values
-	}
+	maps.Copy(params, query)
 	return params
 }
 
@@ -115,7 +118,9 @@ func (e *EchoContext) GetBody() ([]byte, error) {
 	if body == nil {
 		return nil, nil
 	}
-	defer body.Close()
+	// The body has been read or the read failed; Close adds nothing.
+	// 正文已读完或已读失败，关闭错误不影响结果。
+	defer func() { _ = body.Close() }()
 	return io.ReadAll(body)
 }
 
@@ -165,15 +170,6 @@ func (e *EchoContext) GetString(key string) string {
 		return str
 	}
 	return ""
-}
-
-// MustGet implements adapter.RequestContext.
-func (e *EchoContext) MustGet(key string) any {
-	value := e.c.Get(key)
-	if value == nil {
-		panic("key not found: " + key)
-	}
-	return value
 }
 
 // Abort implements adapter.RequestContext.

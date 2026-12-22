@@ -6,12 +6,13 @@ import (
 	"testing"
 
 	irisfw "github.com/kataras/iris/v12"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/sa-tokens/sa-token-go/core/config"
 	"github.com/sa-tokens/sa-token-go/core/manager"
 	"github.com/sa-tokens/sa-token-go/storage/memory"
 	"github.com/sa-tokens/sa-token-go/stputil"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // setupTestRouter 创建测试应用和初始化 sa-token | create test app and init sa-token
@@ -35,18 +36,18 @@ func setupTestRouter() *irisfw.Application {
 	return app
 }
 
-func mockLogin(loginID interface{}) string {
+func mockLogin(loginID string) string {
 	token, _ := stputil.Login(loginID)
 	return token
 }
 
-func mockLoginWithRole(loginID interface{}, roles []string) string {
+func mockLoginWithRole(loginID string, roles []string) string {
 	token, _ := stputil.Login(loginID)
 	stputil.SetRoles(loginID, roles)
 	return token
 }
 
-func mockLoginWithPermission(loginID interface{}, permissions []string) string {
+func mockLoginWithPermission(loginID string, permissions []string) string {
 	token, _ := stputil.Login(loginID)
 	stputil.SetPermissions(loginID, permissions)
 	return token
@@ -66,7 +67,7 @@ func TestCheckRole_WithValidRole(t *testing.T) {
 	app := setupTestRouter()
 
 	app.Get("/admin", CheckRole("Admin"), func(c irisfw.Context) {
-		_ = c.JSON(map[string]interface{}{"message": "success"})
+		_ = c.JSON(map[string]any{"message": "success"})
 	})
 
 	token := mockLoginWithRole("user123", []string{"Admin"})
@@ -84,7 +85,7 @@ func TestCheckRole_WithInvalidRole(t *testing.T) {
 	app := setupTestRouter()
 
 	app.Get("/admin", CheckRole("Admin"), func(c irisfw.Context) {
-		_ = c.JSON(map[string]interface{}{"message": "success"})
+		_ = c.JSON(map[string]any{"message": "success"})
 	})
 
 	token := mockLoginWithRole("user456", []string{"User"})
@@ -102,7 +103,7 @@ func TestCheckRole_MultipleRoles(t *testing.T) {
 	app := setupTestRouter()
 
 	app.Get("/manage", CheckRole("Admin", "SuperAdmin"), func(c irisfw.Context) {
-		_ = c.JSON(map[string]interface{}{"message": "success"})
+		_ = c.JSON(map[string]any{"message": "success"})
 	})
 
 	token := mockLoginWithRole("superuser", []string{"SuperAdmin"})
@@ -120,7 +121,7 @@ func TestCheckRole_NoToken(t *testing.T) {
 	app := setupTestRouter()
 
 	app.Get("/admin", CheckRole("Admin"), func(c irisfw.Context) {
-		_ = c.JSON(map[string]interface{}{"message": "success"})
+		_ = c.JSON(map[string]any{"message": "success"})
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/admin", nil)
@@ -134,7 +135,7 @@ func TestCheckRole_InvalidToken(t *testing.T) {
 	app := setupTestRouter()
 
 	app.Get("/admin", CheckRole("Admin"), func(c irisfw.Context) {
-		_ = c.JSON(map[string]interface{}{"message": "success"})
+		_ = c.JSON(map[string]any{"message": "success"})
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/admin", nil)
@@ -150,7 +151,7 @@ func TestCheckPermission_WithValidPermission(t *testing.T) {
 	app := setupTestRouter()
 
 	app.Get("/users", CheckPermission("user.read"), func(c irisfw.Context) {
-		_ = c.JSON(map[string]interface{}{"message": "success"})
+		_ = c.JSON(map[string]any{"message": "success"})
 	})
 
 	token := mockLoginWithPermission("user789", []string{"user.read"})
@@ -168,7 +169,7 @@ func TestCheckPermission_WithInvalidPermission(t *testing.T) {
 	app := setupTestRouter()
 
 	app.Get("/users", CheckPermission("user.delete"), func(c irisfw.Context) {
-		_ = c.JSON(map[string]interface{}{"message": "success"})
+		_ = c.JSON(map[string]any{"message": "success"})
 	})
 
 	token := mockLoginWithPermission("user789", []string{"user.read"})
@@ -186,7 +187,7 @@ func TestCheckLogin_Success(t *testing.T) {
 	app := setupTestRouter()
 
 	app.Get("/profile", CheckLogin(), func(c irisfw.Context) {
-		_ = c.JSON(map[string]interface{}{"message": "profile data"})
+		_ = c.JSON(map[string]any{"message": "profile data"})
 	})
 
 	token := mockLogin("user999")
@@ -204,7 +205,7 @@ func TestCheckLogin_Failed(t *testing.T) {
 	app := setupTestRouter()
 
 	app.Get("/profile", CheckLogin(), func(c irisfw.Context) {
-		_ = c.JSON(map[string]interface{}{"message": "profile data"})
+		_ = c.JSON(map[string]any{"message": "profile data"})
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/profile", nil)
@@ -218,7 +219,7 @@ func TestCheckDisable_NotDisabled(t *testing.T) {
 	app := setupTestRouter()
 
 	app.Get("/resource", CheckDisable(), func(c irisfw.Context) {
-		_ = c.JSON(map[string]interface{}{"message": "resource data"})
+		_ = c.JSON(map[string]any{"message": "resource data"})
 	})
 
 	token := mockLogin("user101")
@@ -236,7 +237,7 @@ func TestCheckDisable_IsDisabled(t *testing.T) {
 	app := setupTestRouter()
 
 	app.Get("/resource", CheckDisable(), func(c irisfw.Context) {
-		_ = c.JSON(map[string]interface{}{"message": "resource data"})
+		_ = c.JSON(map[string]any{"message": "resource data"})
 	})
 
 	loginID := "user102"
@@ -258,7 +259,7 @@ func TestIgnore_SkipsAuthentication(t *testing.T) {
 	app := setupTestRouter()
 
 	app.Get("/public", Ignore(), func(c irisfw.Context) {
-		_ = c.JSON(map[string]interface{}{"message": "public data"})
+		_ = c.JSON(map[string]any{"message": "public data"})
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/public", nil)
@@ -273,7 +274,7 @@ func TestChainedMiddleware_CheckRoleAndHandler(t *testing.T) {
 
 	safeGroup := app.Party("/safe")
 	safeGroup.Get("", CheckRole("SuperAdmin"), func(c irisfw.Context) {
-		_ = c.JSON(map[string]interface{}{"message": "safe settings"})
+		_ = c.JSON(map[string]any{"message": "safe settings"})
 	})
 
 	token := mockLoginWithRole("admin123", []string{"SuperAdmin"})
@@ -292,7 +293,7 @@ func TestChainedMiddleware_CheckRoleAndHandler_NoRole(t *testing.T) {
 
 	safeGroup := app.Party("/safe")
 	safeGroup.Get("", CheckRole("SuperAdmin"), func(c irisfw.Context) {
-		_ = c.JSON(map[string]interface{}{"message": "safe settings"})
+		_ = c.JSON(map[string]any{"message": "safe settings"})
 	})
 
 	token := mockLoginWithRole("user123", []string{"User"})
@@ -312,7 +313,7 @@ func TestGetHandler_WithNilHandler(t *testing.T) {
 	middleware := GetHandler(nil, &Annotation{CheckRole: []string{"Admin"}})
 
 	app.Get("/test", middleware, func(c irisfw.Context) {
-		_ = c.JSON(map[string]interface{}{"message": "test passed"})
+		_ = c.JSON(map[string]any{"message": "test passed"})
 	})
 
 	token := mockLoginWithRole("testuser", []string{"Admin"})
@@ -330,7 +331,7 @@ func TestMiddleware_CheckRole(t *testing.T) {
 	app := setupTestRouter()
 
 	app.Get("/api/data", Middleware(&Annotation{CheckRole: []string{"Admin"}}), func(c irisfw.Context) {
-		_ = c.JSON(map[string]interface{}{"data": "sensitive data"})
+		_ = c.JSON(map[string]any{"data": "sensitive data"})
 	})
 
 	token := mockLoginWithRole("admin999", []string{"Admin"})
@@ -385,7 +386,7 @@ func TestAnnotationValidate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := tt.annotation.Validate()
+			result := tt.annotation.Validate() == nil
 			assert.Equal(t, tt.valid, result)
 		})
 	}

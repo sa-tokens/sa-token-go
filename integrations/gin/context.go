@@ -1,6 +1,7 @@
 package gin
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -16,6 +17,11 @@ type GinContext struct {
 // NewGinContext creates a Gin context adapter | 创建Gin上下文适配器
 func NewGinContext(c *gin.Context) adapter.RequestContext {
 	return &GinContext{c: c}
+}
+
+// Context returns the context of the request | 返回请求的 context
+func (g *GinContext) Context() context.Context {
+	return g.c.Request.Context()
 }
 
 // GetHeader gets request header | 获取请求头
@@ -41,8 +47,9 @@ func (g *GinContext) SetHeader(key, value string) {
 
 // SetCookie sets cookie | 设置Cookie
 func (g *GinContext) SetCookie(name, value string, maxAge int, path, domain string, secure, httpOnly bool) {
-	g.c.SetCookie(name, value, maxAge, path, domain, secure, httpOnly)
+	// SameSite must be set before the cookie is written | SameSite 必须在写 Cookie 之前设置
 	g.c.SetSameSite(http.SameSiteLaxMode)
+	g.c.SetCookie(name, value, maxAge, path, domain, secure, httpOnly)
 }
 
 // GetClientIP gets client IP address | 获取客户端IP地址
@@ -61,12 +68,12 @@ func (g *GinContext) GetPath() string {
 }
 
 // Set sets context value | 设置上下文值
-func (g *GinContext) Set(key string, value interface{}) {
+func (g *GinContext) Set(key string, value any) {
 	g.c.Set(key, value)
 }
 
 // Get gets context value | 获取上下文值
-func (g *GinContext) Get(key string) (interface{}, bool) {
+func (g *GinContext) Get(key string) (any, bool) {
 	return g.c.Get(key)
 }
 
@@ -104,6 +111,15 @@ func (g *GinContext) GetUserAgent() string {
 
 // SetCookieWithOptions implements adapter.RequestContext.
 func (g *GinContext) SetCookieWithOptions(options *adapter.CookieOptions) {
+	// SameSite must be set before the cookie is written | SameSite 必须在写 Cookie 之前设置
+	switch options.SameSite {
+	case "Strict":
+		g.c.SetSameSite(http.SameSiteStrictMode)
+	case "Lax":
+		g.c.SetSameSite(http.SameSiteLaxMode)
+	case "None":
+		g.c.SetSameSite(http.SameSiteNoneMode)
+	}
 	g.c.SetCookie(
 		options.Name,
 		options.Value,
@@ -113,16 +129,6 @@ func (g *GinContext) SetCookieWithOptions(options *adapter.CookieOptions) {
 		options.Secure,
 		options.HttpOnly,
 	)
-
-	// Set SameSite attribute
-	switch options.SameSite {
-	case "Strict":
-		g.c.SetSameSite(http.SameSiteStrictMode)
-	case "Lax":
-		g.c.SetSameSite(http.SameSiteLaxMode)
-	case "None":
-		g.c.SetSameSite(http.SameSiteNoneMode)
-	}
 }
 
 // GetString implements adapter.RequestContext.
@@ -135,15 +141,6 @@ func (g *GinContext) GetString(key string) string {
 		return str
 	}
 	return ""
-}
-
-// MustGet implements adapter.RequestContext.
-func (g *GinContext) MustGet(key string) any {
-	value, exists := g.c.Get(key)
-	if !exists {
-		panic("key not found: " + key)
-	}
-	return value
 }
 
 // Abort implements adapter.RequestContext.

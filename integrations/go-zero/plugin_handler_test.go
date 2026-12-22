@@ -1,8 +1,6 @@
 package gozero
 
 import (
-	"bytes"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -22,8 +20,8 @@ func TestLogoutHandler_ByLoginID(t *testing.T) {
 	mgr := core.NewManager(st, cfg)
 	p := NewPlugin(mgr)
 
-	token, _ := mgr.Login("user1")
-	assert.True(t, mgr.IsLogin(token))
+	token, _ := mgr.Login(t.Context(), "user1")
+	assert.True(t, mgr.IsLogin(t.Context(), token))
 
 	chain := p.AuthMiddleware()(p.LogoutHandler)
 	w := httptest.NewRecorder()
@@ -32,24 +30,5 @@ func TestLogoutHandler_ByLoginID(t *testing.T) {
 	chain(w, req)
 
 	assert.Equal(t, http.StatusOK, w.Code)
-	assert.False(t, mgr.IsLogin(token))
-}
-
-func TestLoginHandler_SetsCookieWhenEnabled(t *testing.T) {
-	st := memory.NewStorage()
-	cfg := config.DefaultConfig()
-	cfg.IsReadCookie = true
-	cfg.TokenName = "satoken"
-	mgr := core.NewManager(st, cfg)
-	p := NewPlugin(mgr)
-
-	body, _ := json.Marshal(map[string]string{"username": "u1", "password": "p"})
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest(http.MethodPost, "/login", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	p.LoginHandler(w, req)
-
-	assert.Equal(t, http.StatusOK, w.Code)
-	cookies := w.Result().Cookies()
-	assert.NotEmpty(t, cookies)
+	assert.False(t, mgr.IsLogin(t.Context(), token))
 }

@@ -3,6 +3,7 @@ package chi
 import (
 	"context"
 	"io"
+	"maps"
 	"net/http"
 
 	"github.com/sa-tokens/sa-token-go/core/adapter"
@@ -23,6 +24,11 @@ func NewChiContext(w http.ResponseWriter, r *http.Request) adapter.RequestContex
 		r:   r,
 		ctx: r.Context(),
 	}
+}
+
+// Context returns the context of the request | 返回请求的 context
+func (c *ChiContext) Context() context.Context {
+	return c.r.Context()
 }
 
 // GetHeader gets request header | 获取请求头
@@ -88,13 +94,13 @@ func (c *ChiContext) GetPath() string {
 }
 
 // Set sets context value | 设置上下文值
-func (c *ChiContext) Set(key string, value interface{}) {
+func (c *ChiContext) Set(key string, value any) {
 	c.ctx = context.WithValue(c.ctx, key, value)
 	c.r = c.r.WithContext(c.ctx)
 }
 
 // Get gets context value | 获取上下文值
-func (c *ChiContext) Get(key string) (interface{}, bool) {
+func (c *ChiContext) Get(key string) (any, bool) {
 	value := c.ctx.Value(key)
 	return value, value != nil
 }
@@ -104,9 +110,7 @@ func (c *ChiContext) Get(key string) (interface{}, bool) {
 // GetHeaders implements adapter.RequestContext.
 func (c *ChiContext) GetHeaders() map[string][]string {
 	headers := make(map[string][]string)
-	for key, values := range c.r.Header {
-		headers[key] = values
-	}
+	maps.Copy(headers, c.r.Header)
 	return headers
 }
 
@@ -114,9 +118,7 @@ func (c *ChiContext) GetHeaders() map[string][]string {
 func (c *ChiContext) GetQueryAll() map[string][]string {
 	query := c.r.URL.Query()
 	params := make(map[string][]string)
-	for key, values := range query {
-		params[key] = values
-	}
+	maps.Copy(params, query)
 	return params
 }
 
@@ -176,15 +178,6 @@ func (c *ChiContext) GetString(key string) string {
 		return str
 	}
 	return ""
-}
-
-// MustGet implements adapter.RequestContext.
-func (c *ChiContext) MustGet(key string) any {
-	value := c.ctx.Value(key)
-	if value == nil {
-		panic("key not found: " + key)
-	}
-	return value
 }
 
 // Abort implements adapter.RequestContext.

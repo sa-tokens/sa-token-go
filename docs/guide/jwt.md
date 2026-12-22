@@ -6,6 +6,8 @@
 
 JWT (JSON Web Token) is a stateless token solution. The token itself contains user information and expiration time, making it ideal for distributed systems.
 
+> **In Sa-Token-Go a JWT is a session token.** Every check reads storage, so logout, kickout and bans work. A service that only verifies the signature does not see them until `exp`. `exp` is set when the token is issued; `AutoRenew` and `RenewTimeout` do not change it.
+
 ## JWT Advantages
 
 - ✅ **Stateless**: No need for server-side session storage

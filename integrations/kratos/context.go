@@ -3,6 +3,7 @@ package kratos
 import (
 	"context"
 	"io"
+	"maps"
 	"net/http"
 	"sync"
 
@@ -13,7 +14,7 @@ import (
 
 type KratosContext struct {
 	ctx     context.Context
-	values  map[string]interface{}
+	values  map[string]any
 	mu      sync.RWMutex
 	aborted bool
 }
@@ -24,6 +25,11 @@ func NewKratosContext(ctx context.Context) adapter.RequestContext {
 	return &KratosContext{
 		ctx: ctx,
 	}
+}
+
+// Context returns the context of the request | 返回请求的 context
+func (k *KratosContext) Context() context.Context {
+	return k.ctx
 }
 
 // GetHeader gets request header | 获取请求头
@@ -138,18 +144,18 @@ func (k *KratosContext) GetPath() string {
 }
 
 // Set sets context value | 设置上下文值
-func (k *KratosContext) Set(key string, value interface{}) {
+func (k *KratosContext) Set(key string, value any) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.values == nil {
-		k.values = make(map[string]interface{})
+		k.values = make(map[string]any)
 	}
 
 	k.values[key] = value
 }
 
 // Get gets context value | 获取上下文值
-func (k *KratosContext) Get(key string) (interface{}, bool) {
+func (k *KratosContext) Get(key string) (any, bool) {
 	k.mu.RLock()
 	defer k.mu.RUnlock()
 	value, exists := k.values[key]
@@ -173,9 +179,7 @@ func (k *KratosContext) GetQueryAll() map[string][]string {
 	if tr, ok := transport.FromServerContext(k.ctx); ok {
 		if htr, ok := tr.(*khttp.Transport); ok {
 			query := htr.Request().URL.Query()
-			for key, values := range query {
-				params[key] = values
-			}
+			maps.Copy(params, query)
 		}
 	}
 	return params
@@ -201,7 +205,9 @@ func (k *KratosContext) GetBody() ([]byte, error) {
 			if request.Body == nil {
 				return nil, nil
 			}
-			defer request.Body.Close()
+			// The body has been read or the read failed; Close adds nothing.
+			// 正文已读完或已读失败，关闭错误不影响结果。
+			defer func() { _ = request.Body.Close() }()
 			return io.ReadAll(request.Body)
 		}
 	}
@@ -261,19 +267,6 @@ func (k *KratosContext) GetString(key string) string {
 		return str
 	}
 	return ""
-}
-
-func (k *KratosContext) MustGet(key string) any {
-	k.mu.RLock()
-	defer k.mu.RUnlock()
-	if k.values == nil {
-		panic("key not found: " + key)
-	}
-	value, exists := k.values[key]
-	if !exists {
-		panic("key not found: " + key)
-	}
-	return value
 }
 
 func (k *KratosContext) Abort() {

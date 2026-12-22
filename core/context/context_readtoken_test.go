@@ -1,6 +1,7 @@
 package context
 
 import (
+	"context"
 	"testing"
 
 	"github.com/sa-tokens/sa-token-go/core/adapter"
@@ -53,9 +54,10 @@ func (t *testRequestCtx) SetCookieWithOptions(_ *adapter.CookieOptions) {}
 func (t *testRequestCtx) Set(string, any)                               {}
 func (t *testRequestCtx) Get(string) (any, bool)                        { return nil, false }
 func (t *testRequestCtx) GetString(string) string                       { return "" }
-func (t *testRequestCtx) MustGet(string) any                            { return nil }
-func (t *testRequestCtx) Abort()                                        {}
-func (t *testRequestCtx) IsAborted() bool                               { return false }
+func (t *testRequestCtx) Context() context.Context                      { return context.Background() }
+
+func (t *testRequestCtx) Abort()          {}
+func (t *testRequestCtx) IsAborted() bool { return false }
 
 func testManager(cfg *config.Config) *manager.Manager {
 	return manager.NewManager(memory.NewStorage(), cfg)
@@ -72,6 +74,7 @@ func TestReadTokenFromRequest_HeaderCookieQuery(t *testing.T) {
 	cfg.TokenName = "satoken"
 	cfg.IsReadHeader = true
 	cfg.IsReadCookie = true
+	cfg.IsReadQuery = true
 	m := testManager(cfg)
 
 	rc := &testRequestCtx{header: map[string]string{"satoken": "  hval  "}}
@@ -114,6 +117,7 @@ func TestReadTokenFromRequest_IsReadCookieOff_QueryStillWorks(t *testing.T) {
 	cfg.TokenName = "satoken"
 	cfg.IsReadHeader = false
 	cfg.IsReadCookie = false
+	cfg.IsReadQuery = true
 	m := testManager(cfg)
 	rc := &testRequestCtx{query: map[string]string{"satoken": "from-query"}}
 	assert.Equal(t, "from-query", ReadTokenFromRequest(rc, m))

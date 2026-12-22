@@ -2,7 +2,7 @@ package oauth2
 
 import (
 	"net/url"
-	"strings"
+	"slices"
 )
 
 func isHTTPURL(raw string) bool {
@@ -13,33 +13,8 @@ func isHTTPURL(raw string) bool {
 	return u.Scheme == "http" || u.Scheme == "https"
 }
 
-func matchAllowURL(allowList []string, target string) bool {
-	for _, p := range allowList {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
-		if strings.HasSuffix(p, "*") {
-			prefix := strings.TrimSuffix(p, "*")
-			if strings.HasPrefix(target, prefix) {
-				return true
-			}
-			continue
-		}
-		if p == target {
-			return true
-		}
-	}
-	return false
-}
-
 func containsStr(list []string, v string) bool {
-	for _, x := range list {
-		if x == v {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, v)
 }
 
 func intersectStr(a, b []string) bool {

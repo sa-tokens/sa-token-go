@@ -18,15 +18,15 @@ func TestDefaultConfig(t *testing.T) {
 	assert.True(t, cfg.IsConcurrent)
 	assert.True(t, cfg.IsShare)
 	assert.Equal(t, DefaultMaxLoginCount, cfg.MaxLoginCount)
-	assert.False(t, cfg.IsReadBody)
+	assert.False(t, cfg.IsReadQuery)
 	assert.True(t, cfg.IsReadHeader)
 	assert.False(t, cfg.IsReadCookie)
 	assert.Equal(t, TokenStyleUUID, cfg.TokenStyle)
 	assert.True(t, cfg.TokenSessionCheckLogin)
 	assert.True(t, cfg.AutoRenew)
 	assert.Equal(t, "login", cfg.LoginType)
-	assert.Equal(t, "CURR_DEVICE", cfg.ReplacedRange)
-	assert.Equal(t, "LOGOUT", cfg.OverflowLogoutMode)
+	assert.Equal(t, ReplacedCurrentDevice, cfg.ReplacedRange)
+	assert.Equal(t, OverflowLogout, cfg.OverflowLogoutMode)
 	assert.NotNil(t, cfg.CookieConfig)
 }
 
@@ -73,16 +73,20 @@ func TestConfig_Validate_NoReadSource(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.IsReadHeader = false
 	cfg.IsReadCookie = false
-	cfg.IsReadBody = false
+	cfg.IsReadQuery = false
 	assert.Error(t, cfg.Validate())
 	assert.Contains(t, cfg.Validate().Error(), "at least one")
 }
 
-func TestConfig_Validate_MaxRefreshAutoAdjust(t *testing.T) {
+// Validate leaves the Config alone; Normalize does the adjusting.
+// Validate 不改动 Config；调整由 Normalize 完成。
+func TestConfig_Normalize_MaxRefresh(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Timeout = 100
 	cfg.MaxRefresh = 200 // greater than timeout
 	require.NoError(t, cfg.Validate())
+	assert.Equal(t, int64(200), cfg.MaxRefresh)
+	cfg.Normalize()
 	assert.Equal(t, int64(50), cfg.MaxRefresh)
 }
 

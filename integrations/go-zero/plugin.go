@@ -1,10 +1,11 @@
 package gozero
 
 import (
-	"encoding/json"
+	"github.com/sa-tokens/sa-token-go/core/httpx"
 	"net/http"
 
 	"github.com/sa-tokens/sa-token-go/core"
+	"github.com/sa-tokens/sa-token-go/stputil"
 	"github.com/zeromicro/go-zero/rest"
 )
 
@@ -32,144 +33,83 @@ func (p *Plugin) TokenInterceptor() rest.Middleware {
 	}
 }
 
-// AuthMiddleware requires a valid login session.
-// AuthMiddleware 要求有效登录会话。
+// AuthMiddleware requires a signed-in caller | 认证中间件：要求已登录
 func (p *Plugin) AuthMiddleware() rest.Middleware {
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			rc := NewGoZeroContext(w, r)
-			saCtx := core.NewContext(rc, p.manager)
-			if err := saCtx.CheckLogin(); err != nil {
-				writeErrorResponse(w, err)
+			d := httpx.Authenticate(rc, p.manager)
+			if !d.Allow {
+				writeDecision(w, d)
 				return
 			}
-			next(w, attachSaTokenToRequest(w, r, saCtx, ""))
+			r = r.WithContext(stputil.NewContext(r.Context(), d.LoginID))
+			next(w, attachSaTokenToRequest(w, r, core.NewContext(rc, p.manager), ""))
 		}
 	}
 }
 
-// PathAuthMiddleware applies path-based auth rules from config.
-// PathAuthMiddleware 按 PathAuthConfig 做路径级鉴权。
+// PathAuthMiddleware applies the path rules of config | 基于路径的鉴权中间件
 func (p *Plugin) PathAuthMiddleware(config *core.PathAuthConfig) rest.Middleware {
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			path := r.URL.Path
 			rc := NewGoZeroContext(w, r)
-			token := core.ReadTokenFromRequest(rc, p.manager)
-			result := core.ProcessAuth(path, token, config, p.manager)
-
-			if result.ShouldReject() {
-				writeErrorResponse(w, core.NewPathAuthRequiredError(path))
+			d := httpx.PathAuth(rc, p.manager, path, config)
+			if !d.Allow {
+				writeDecision(w, d)
 				return
 			}
-
-			if result.IsValid && result.TokenInfo != nil {
-				rc2 := NewGoZeroContext(w, r)
-				saCtx := core.NewContext(rc2, p.manager)
-				r = attachSaTokenToRequest(w, r, saCtx, result.LoginID())
+			r = r.WithContext(stputil.NewContext(r.Context(), d.LoginID))
+			if d.LoginID != "" {
+				r = attachSaTokenToRequest(w, r, core.NewContext(rc, p.manager), d.LoginID)
 			}
 			next(w, r)
 		}
 	}
 }
 
-// PermissionRequired middleware checks login and a single permission.
-// PermissionRequired 中间件校验登录与单项权限。
+// PermissionRequired requires a permission | 权限验证中间件
 func (p *Plugin) PermissionRequired(permission string) rest.Middleware {
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			rc := NewGoZeroContext(w, r)
-			saCtx := core.NewContext(rc, p.manager)
-			if err := saCtx.CheckLogin(); err != nil {
-				writeErrorResponse(w, err)
+			d := httpx.RequirePermission(rc, p.manager, permission)
+			if !d.Allow {
+				writeDecision(w, d)
 				return
 			}
-			if !saCtx.HasPermission(permission) {
-				writeErrorResponse(w, core.NewPermissionDeniedError(permission))
-				return
-			}
-			next(w, attachSaTokenToRequest(w, r, saCtx, ""))
+			r = r.WithContext(stputil.NewContext(r.Context(), d.LoginID))
+			next(w, attachSaTokenToRequest(w, r, core.NewContext(rc, p.manager), ""))
 		}
 	}
 }
 
-// RoleRequired middleware checks login and a single role.
-// RoleRequired 中间件校验登录与单项角色。
+// RoleRequired requires a role | 角色验证中间件
 func (p *Plugin) RoleRequired(role string) rest.Middleware {
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			rc := NewGoZeroContext(w, r)
-			saCtx := core.NewContext(rc, p.manager)
-			if err := saCtx.CheckLogin(); err != nil {
-				writeErrorResponse(w, err)
+			d := httpx.RequireRole(rc, p.manager, role)
+			if !d.Allow {
+				writeDecision(w, d)
 				return
 			}
-			if !saCtx.HasRole(role) {
-				writeErrorResponse(w, core.NewRoleDeniedError(role))
-				return
-			}
-			next(w, attachSaTokenToRequest(w, r, saCtx, ""))
+			r = r.WithContext(stputil.NewContext(r.Context(), d.LoginID))
+			next(w, attachSaTokenToRequest(w, r, core.NewContext(rc, p.manager), ""))
 		}
 	}
 }
 
-// LoginHandler is an example login endpoint; validate password in your user service before production.
-// LoginHandler 为示例登录接口；生产环境须在用户服务校验密码。
-func (p *Plugin) LoginHandler(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		Device   string `json:"device"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErrorResponse(w, core.NewError(core.CodeBadRequest, core.ErrInvalidConfig.Error(), err))
-		return
-	}
-	if req.Username == "" {
-		writeErrorResponse(w, core.NewError(core.CodeInvalidParameter, core.ErrInvalidLoginID.Error(), core.ErrInvalidLoginID))
-		return
-	}
-	// TODO: validate username/password via user service | TODO: 调用用户服务校验账号密码
-
-	device := req.Device
-	if device == "" {
-		device = "default"
-	}
-	token, err := p.manager.Login(req.Username, device)
-	if err != nil {
-		writeErrorResponse(w, err)
-		return
-	}
-
-	cfg := p.manager.GetConfig()
-	if cfg.IsReadCookie {
-		maxAge := int(cfg.Timeout)
-		if maxAge < 0 {
-			maxAge = 0
-		}
-		rc := NewGoZeroContext(w, r)
-		rc.SetCookie(cfg.TokenName, token, maxAge,
-			cfg.CookieConfig.Path, cfg.CookieConfig.Domain,
-			cfg.CookieConfig.Secure, cfg.CookieConfig.HttpOnly)
-	}
-	writeSuccessResponse(w, map[string]interface{}{"token": token})
-}
-
-// LogoutHandler logs out by loginID (aligned with Gin integration).
-// LogoutHandler 按 loginID 登出（与 Gin 集成语义一致）。
+// LogoutHandler logs out the token of the request.
+// LogoutHandler 登出请求所带的 Token。
 func (p *Plugin) LogoutHandler(w http.ResponseWriter, r *http.Request) {
 	rc := NewGoZeroContext(w, r)
-	saCtx := core.NewContext(rc, p.manager)
-	loginID, err := saCtx.GetLoginID()
-	if err != nil {
-		writeErrorResponse(w, err)
+	if d := httpx.Logout(rc, p.manager); !d.Allow {
+		writeDecision(w, d)
 		return
 	}
-	if err := p.manager.Logout(loginID); err != nil {
-		writeErrorResponse(w, core.NewError(core.CodeServerError, core.ErrStorageUnavailable.Error(), err))
-		return
-	}
-	writeSuccessResponse(w, map[string]interface{}{"message": "logout successful"})
+	writeSuccessResponse(w, map[string]any{"message": "logout successful"})
 }
 
 // LogoutByTokenHandler logs out by token string.
@@ -181,11 +121,11 @@ func (p *Plugin) LogoutByTokenHandler(w http.ResponseWriter, r *http.Request) {
 		writeErrorResponse(w, core.NewNotLoginError())
 		return
 	}
-	if err := p.manager.LogoutByToken(token); err != nil {
+	if err := p.manager.LogoutByToken(r.Context(), token); err != nil {
 		writeErrorResponse(w, err)
 		return
 	}
-	writeSuccessResponse(w, map[string]interface{}{"message": "logout successful"})
+	writeSuccessResponse(w, map[string]any{"message": "logout successful"})
 }
 
 // UserInfoHandler returns loginId, roles and permissions for current session.
@@ -202,9 +142,9 @@ func (p *Plugin) UserInfoHandler(w http.ResponseWriter, r *http.Request) {
 		writeErrorResponse(w, err)
 		return
 	}
-	permissions, _ := p.manager.GetPermissions(loginID)
-	roles, _ := p.manager.GetRoles(loginID)
-	writeSuccessResponse(w, map[string]interface{}{
+	permissions, _ := p.manager.GetPermissions(r.Context(), loginID)
+	roles, _ := p.manager.GetRoles(r.Context(), loginID)
+	writeSuccessResponse(w, map[string]any{
 		"loginId":     loginID,
 		"permissions": permissions,
 		"roles":       roles,

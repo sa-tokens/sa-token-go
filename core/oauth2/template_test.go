@@ -65,7 +65,7 @@ func TestCheckContractScope_NotContracted(t *testing.T) {
 
 func TestIsNeedCarefulConfirm_GrantThenOk(t *testing.T) {
 	tpl := tpl(t)
-	require.NoError(t, tpl.SaveGrantScope("u1", "c1", []string{"openid"}))
-	assert.False(t, tpl.IsNeedCarefulConfirm("u1", "c1", []string{"openid"}))
-	assert.True(t, tpl.IsNeedCarefulConfirm("u1", "c1", []string{"profile"}))
+	require.NoError(t, tpl.SaveGrantScope(t.Context(), "u1", "c1", []string{"openid"}))
+	assert.False(t, tpl.IsNeedCarefulConfirm(t.Context(), "u1", "c1", []string{"openid"}))
+	assert.True(t, tpl.IsNeedCarefulConfirm(t.Context(), "u1", "c1", []string{"profile"}))
 }

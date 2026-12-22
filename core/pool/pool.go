@@ -2,8 +2,10 @@
 package pool
 
 import (
-	"fmt"
+	"errors"
+	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/panjf2000/ants/v2"
@@ -30,6 +32,7 @@ type RenewPoolConfig struct {
 	PrintStatusInterval time.Duration // Interval for periodic status printing (0 = disabled) | 定时打印池状态的间隔（0表示关闭）
 	PreAlloc            bool          // Whether to pre-allocate memory | 是否预分配内存
 	NonBlocking         bool          // Whether to use non-blocking mode | 是否为非阻塞模式
+	Logger              *slog.Logger  // Receives the pool status; discarded when nil | 接收池状态，nil 时丢弃
 }
 
 // DefaultRenewPoolConfig returns default configuration | 返回默认配置
@@ -52,7 +55,7 @@ type RenewPoolManager struct {
 	config  *RenewPoolConfig // Configuration object | 池配置对象
 	mu      sync.Mutex       // Synchronization lock | 互斥锁
 	stopCh  chan struct{}    // Stop signal channel | 停止信号通道
-	started bool             // Indicates if pool manager is running | 是否已启动
+	started atomic.Bool      // Whether the pool accepts tasks | 是否接收任务
 }
 
 // NewRenewPoolManagerWithConfig creates manager with config | 使用配置创建续期池管理器
@@ -68,10 +71,10 @@ func NewRenewPoolManagerWithConfig(cfg *RenewPoolConfig) (*RenewPoolManager, err
 	}
 
 	mgr := &RenewPoolManager{
-		config:  cfg,
-		stopCh:  make(chan struct{}),
-		started: true,
+		config: cfg,
+		stopCh: make(chan struct{}),
 	}
+	mgr.started.Store(true)
 
 	if err := mgr.initPool(); err != nil {
 		return nil, err
@@ -117,21 +120,24 @@ func (m *RenewPoolManager) initPool() error {
 
 // Submit submits a renewal task | 提交续期任务
 func (m *RenewPoolManager) Submit(task func()) error {
-	if !m.started {
-		return fmt.Errorf("RenewPool not started")
+	if !m.started.Load() {
+		return errors.New("RenewPool not started")
 	}
 	return m.pool.Submit(task)
 }
 
-// Stop stops the auto-scaling process | 停止自动扩缩容
+// Stop stops the auto-scaling process. Concurrent and repeated calls are safe.
+// Stop 停止自动扩缩容，可并发、重复调用。
 func (m *RenewPoolManager) Stop() {
-	if !m.started {
+	// Only the caller that flips the flag may close stopCh | 只有翻转标志位的调用方可以关闭 stopCh
+	if !m.started.CompareAndSwap(true, false) {
 		return
 	}
 	close(m.stopCh)
-	m.started = false
 
 	if m.pool != nil && !m.pool.IsClosed() {
+		// Only a timeout: the workers still running finish on their own.
+		// 只会是超时：仍在运行的任务会自行结束。
 		_ = m.pool.ReleaseTimeout(10 * time.Second)
 	}
 }
@@ -154,18 +160,20 @@ func (m *RenewPoolManager) autoScale() {
 			switch {
 			// Expand if usage exceeds threshold and capacity < MaxSize | 当使用率超过扩容阈值且容量小于最大值时扩容
 			case usage > m.config.ScaleUpRate && capacity < m.config.MaxSize:
-				newCap := int(float64(capacity) * 1.5) // Increase capacity by 1.5x | 扩容为当前的 1.5 倍
-				if newCap > m.config.MaxSize {         // Cap to maximum size | 限制最大值
-					newCap = m.config.MaxSize
-				}
+				newCap := min(
+					// Increase capacity by 1.5x | 扩容为当前的 1.5 倍
+					int(float64(capacity)*1.5),
+					// Cap to maximum size | 限制最大值
+					m.config.MaxSize)
 				m.pool.Tune(newCap) // Apply new pool capacity | 调整 ants 池容量
 
 			// Reduce if usage below threshold and capacity > MinSize | 当使用率低于缩容阈值且容量大于最小值时缩容
 			case usage < m.config.ScaleDownRate && capacity > m.config.MinSize:
-				newCap := int(float64(capacity) * 0.7) // Reduce capacity to 70% | 缩容为当前的 70%
-				if newCap < m.config.MinSize {         // Ensure not below MinSize | 限制最小值
-					newCap = m.config.MinSize
-				}
+				newCap := max(
+					// Reduce capacity to 70% | 缩容为当前的 70%
+					int(float64(capacity)*0.7),
+					// Ensure not below MinSize | 限制最小值
+					m.config.MinSize)
 				m.pool.Tune(newCap) // Apply new pool capacity | 调整 ants 池容量
 			}
 
@@ -191,7 +199,9 @@ func (m *RenewPoolManager) Stats() (running, capacity int, usage float64) {
 // PrintStatus prints current pool status | 打印池状态
 func (m *RenewPoolManager) PrintStatus() {
 	r, c, u := m.Stats()
-	fmt.Printf("RenewPool Running: %d, Capacity: %d, Usage: %.1f%%\n", r, c, u*100)
+	if m.config.Logger != nil {
+		m.config.Logger.Info("sa-token: renew pool status", "running", r, "capacity", c, "usage", u)
+	}
 }
 
 // RenewPoolBuilder builder for RenewPoolManager | RenewPoolManager 构造器

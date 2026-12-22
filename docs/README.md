@@ -74,4 +74,4 @@ English | [中文文档](README_zh.md)
 
 ---
 
-**Sa-Token-Go v0.2.4**
+**Sa-Token-Go v0.3.0**

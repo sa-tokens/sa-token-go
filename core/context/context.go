@@ -1,6 +1,7 @@
 package context
 
 import (
+	"context"
 	"strings"
 
 	"github.com/sa-tokens/sa-token-go/core/adapter"
@@ -60,17 +61,18 @@ func ResolveTokenName(cfg *config.Config) string {
 	return AuthHeaderName
 }
 
-// ReadTokenFromRequest 按 Header → Cookie → Query 读取 Token，并执行 CutTokenPrefix
+// ReadTokenFromRequest 按 Header → Cookie → Query（需开启 IsReadQuery）读取 Token，并执行 CutTokenPrefix
 // mgr 使用 TokenPrefixManager 接口，便于 OAuth2 ManagerLike 直接传入
 //
 // 流程：
-//   Header(TokenName)
-//     ├─ TokenName == Authorization → extractBearerToken 后再 CutTokenPrefix
-//     └─ 其他名 → CutTokenPrefix；若空且名≠Authorization，再尝试 Authorization Bearer 兜底
-//   Cookie(同名键)
-//     └─ CookieAutoFillPrefix=true 时先拼 TokenPrefix，再 CutTokenPrefix
-//   Query(同名键) → CutTokenPrefix
-func ReadTokenFromRequest(ctx adapter.RequestContext, mgr TokenPrefixManager) string {
+//
+//	Header(TokenName)
+//	  ├─ TokenName == Authorization → extractBearerToken 后再 CutTokenPrefix
+//	  └─ 其他名 → CutTokenPrefix；若空且名≠Authorization，再尝试 Authorization Bearer 兜底
+//	Cookie(同名键)
+//	  └─ CookieAutoFillPrefix=true 时先拼 TokenPrefix，再 CutTokenPrefix
+//	Query(同名键) → CutTokenPrefix
+func ReadTokenFromRequest(ctx adapter.TokenSource, mgr TokenPrefixManager) string {
 	if ctx == nil || mgr == nil {
 		return ""
 	}
@@ -110,12 +112,24 @@ func ReadTokenFromRequest(ctx adapter.RequestContext, mgr TokenPrefixManager) st
 		}
 	}
 
-	// 3) Query（如 ?satoken=xxx）
-	if v := strings.TrimSpace(ctx.GetQuery(name)); v != "" {
-		return mgr.CutTokenPrefix(v)
+	// 3) Query（如 ?satoken=xxx），默认关闭 | off by default
+	if cfg != nil && cfg.IsReadQuery {
+		if v := strings.TrimSpace(ctx.GetQuery(name)); v != "" {
+			return mgr.CutTokenPrefix(v)
+		}
 	}
 
 	return ""
+}
+
+// requestContext returns the context of the current request, so that lookups
+// stop when the request is cancelled.
+// requestContext 返回当前请求的 context，请求取消时查询随之停止。
+func (c *SaTokenContext) requestContext() context.Context {
+	if c.ctx == nil {
+		return context.Background()
+	}
+	return c.ctx.Context()
 }
 
 // GetTokenValue gets token value from current request | 获取当前请求的Token值
@@ -126,19 +140,19 @@ func (c *SaTokenContext) GetTokenValue() string {
 // IsLogin 检查当前请求是否已登录
 func (c *SaTokenContext) IsLogin() bool {
 	token := c.GetTokenValue()
-	return c.manager.IsLogin(token)
+	return c.manager.IsLogin(c.requestContext(), token)
 }
 
 // CheckLogin 检查登录（未登录抛出错误）
 func (c *SaTokenContext) CheckLogin() error {
 	token := c.GetTokenValue()
-	return c.manager.CheckLogin(token)
+	return c.manager.CheckLogin(c.requestContext(), token)
 }
 
 // GetLoginID 获取当前登录ID
 func (c *SaTokenContext) GetLoginID() (string, error) {
 	token := c.GetTokenValue()
-	return c.manager.GetLoginID(token)
+	return c.manager.GetLoginID(c.requestContext(), token)
 }
 
 // HasPermission 检查是否有指定权限
@@ -147,7 +161,7 @@ func (c *SaTokenContext) HasPermission(permission string) bool {
 	if err != nil {
 		return false
 	}
-	return c.manager.HasPermission(loginID, permission)
+	return c.manager.HasPermission(c.requestContext(), loginID, permission)
 }
 
 // HasRole 检查是否有指定角色
@@ -156,7 +170,7 @@ func (c *SaTokenContext) HasRole(role string) bool {
 	if err != nil {
 		return false
 	}
-	return c.manager.HasRole(loginID, role)
+	return c.manager.HasRole(c.requestContext(), loginID, role)
 }
 
 // GetRequestContext 获取原始请求上下文

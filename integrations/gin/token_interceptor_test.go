@@ -19,6 +19,7 @@ func TestTokenInterceptor_QueryToken(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.TokenName = "satoken"
 	cfg.IsReadHeader = false
+	cfg.IsReadQuery = true
 	cfg.IsReadCookie = false
 	m := core.NewManager(st, cfg)
 	p := NewPlugin(m)

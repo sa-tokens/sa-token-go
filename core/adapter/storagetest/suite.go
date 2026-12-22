@@ -1,9 +1,12 @@
 package storagetest
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,41 +25,51 @@ const longTTL = time.Minute
 
 // Run executes the conformance suite against the storage built by newStorage.
 // Run 针对 newStorage 构造的存储执行一致性测试套件。
-func Run(t *testing.T, newStorage Factory, quirks Quirks) {
+func Run(t *testing.T, newStorage Factory) {
 	t.Helper()
 
 	cases := []struct {
 		name string
-		fn   func(t *testing.T, s adapter.Storage, k keyFunc, q Quirks)
+		fn   func(t *testing.T, s adapter.Storage, k keyFunc)
 	}{
 		{"Ping", testPing},
 		{"SetGet", testSetGet},
-		{"GetMissingKey", testGetMissingKey},
+		{"MissingKey", testMissingKey},
 		{"SetOverwrites", testSetOverwrites},
-		{"SetWithoutTTLPersists", testSetWithoutTTLPersists},
+		{"NonPositiveTTLPersists", testNonPositiveTTLPersists},
 		{"ValuesRoundTrip", testValuesRoundTrip},
 		{"Expiry", testExpiry},
+		{"SetNX", testSetNX},
+		{"SetNXConcurrent", testSetNXConcurrent},
 		{"SetKeepTTL", testSetKeepTTL},
-		{"SetKeepTTLMissingKey", testSetKeepTTLMissingKey},
-		{"SetKeepTTLOnPersistentKey", testSetKeepTTLOnPersistentKey},
+		{"GetDel", testGetDel},
+		{"GetDelConcurrent", testGetDelConcurrent},
 		{"Delete", testDelete},
 		{"Exists", testExists},
 		{"Expire", testExpire},
-		{"ExpireMissingKey", testExpireMissingKey},
 		{"ExpireZero", testExpireZero},
 		{"TTL", testTTL},
-		{"TTLMissingKey", testTTLMissingKey},
-		{"Keys", testKeys},
+		{"Scan", testScan},
+		{"CanceledContext", testCanceledContext},
 		{"ConcurrentAccess", testConcurrentAccess},
+		{"Sets", testSets},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := newStorage(t)
-			tc.fn(t, s, newKeys(t, s), quirks)
+			tc.fn(t, s, newKeys(t, s))
 		})
 	}
+}
+
+// Has reports whether key exists, treating a failure as absent. It is a
+// shorthand for tests.
+// Has 判断键是否存在，查询失败按不存在处理。供测试简写使用。
+func Has(s adapter.Storage, key string) bool {
+	ok, err := s.Exists(context.Background(), key)
+	return err == nil && ok
 }
 
 // keyFunc turns a short name into a key that is unique to one test case.
@@ -83,370 +96,380 @@ func newKeys(t *testing.T, s adapter.Storage) keyFunc {
 		mu.Lock()
 		defer mu.Unlock()
 		if len(used) > 0 {
-			_ = s.Delete(used...)
+			// t.Context is already canceled here | 此时 t.Context 已取消
+			_ = s.Delete(context.Background(), used...)
 		}
 	})
 
 	return func(name string) string {
-		key := prefix + name
 		mu.Lock()
 		defer mu.Unlock()
-		if !slices.Contains(used, key) {
-			used = append(used, key)
-		}
+		key := prefix + name
+		used = append(used, key)
 		return key
 	}
 }
 
-// mustSet stores value at key or fails the test.
-// mustSet 写入键值，失败则终止用例。
 func mustSet(t *testing.T, s adapter.Storage, key, value string, ttl time.Duration) {
 	t.Helper()
-	if err := s.Set(key, value, ttl); err != nil {
-		t.Fatalf("Set(%q, %q, %v) = %v, want nil", key, value, ttl, err)
+	if err := s.Set(t.Context(), key, value, ttl); err != nil {
+		t.Fatalf("Set(%q) = %v, want nil", key, err)
 	}
 }
 
-// wantValue asserts that key holds value.
-// wantValue 断言 key 当前的值为 value。
 func wantValue(t *testing.T, s adapter.Storage, key, value string) {
 	t.Helper()
-	got, err := s.Get(key)
-	if err != nil {
-		t.Fatalf("Get(%q) = _, %v, want nil error", key, err)
-	}
-	if got != value {
-		t.Errorf("Get(%q) = %#v, want %q", key, got, value)
+	got, err := s.Get(t.Context(), key)
+	if err != nil || got != value {
+		t.Errorf("Get(%q) = %q, %v, want %q, nil", key, got, err, value)
 	}
 }
 
-// wantMissing asserts that key is reported as absent by both Get and Exists.
-// wantMissing 断言 Get 与 Exists 都认为 key 不存在。
 func wantMissing(t *testing.T, s adapter.Storage, key string) {
 	t.Helper()
-	got, err := s.Get(key)
-	if err == nil {
-		t.Errorf("Get(%q) = %#v, nil, want a non-nil error for a missing key", key, got)
-	}
-	if got != nil {
-		t.Errorf("Get(%q) = %#v, _, want a nil value for a missing key", key, got)
-	}
-	if s.Exists(key) {
-		t.Errorf("Exists(%q) = true, want false", key)
+	if got, err := s.Get(t.Context(), key); !errors.Is(err, adapter.ErrNotFound) || got != "" {
+		t.Errorf("Get(%q) = %q, %v, want \"\", ErrNotFound", key, got, err)
 	}
 }
 
-func testPing(t *testing.T, s adapter.Storage, _ keyFunc, _ Quirks) {
-	if err := s.Ping(); err != nil {
+func wantPersistent(t *testing.T, s adapter.Storage, key string) {
+	t.Helper()
+	if ttl, err := s.TTL(t.Context(), key); err != nil || ttl != adapter.NoExpiry {
+		t.Errorf("TTL(%q) = %v, %v, want NoExpiry, nil", key, ttl, err)
+	}
+}
+
+func wantExpiring(t *testing.T, s adapter.Storage, key string) {
+	t.Helper()
+	// Drivers may round to whole seconds | 驱动可能按整秒取整
+	if ttl, err := s.TTL(t.Context(), key); err != nil || ttl <= 0 || ttl > longTTL+time.Second {
+		t.Errorf("TTL(%q) = %v, %v, want within (0, %v]", key, ttl, err, longTTL)
+	}
+}
+
+func testPing(t *testing.T, s adapter.Storage, _ keyFunc) {
+	if err := s.Ping(t.Context()); err != nil {
 		t.Errorf("Ping() = %v, want nil", err)
 	}
 }
 
-func testSetGet(t *testing.T, s adapter.Storage, k keyFunc, _ Quirks) {
+func testSetGet(t *testing.T, s adapter.Storage, k keyFunc) {
 	mustSet(t, s, k("a"), "value", longTTL)
 	wantValue(t, s, k("a"), "value")
+	wantExpiring(t, s, k("a"))
 }
 
-// testGetMissingKey pins the rule the whole login check relies on: a missing
-// key is an error, never a nil value with a nil error.
-// testGetMissingKey 固定登录校验所依赖的规则：键不存在必须返回错误，不能是「nil 值 + nil 错误」。
-func testGetMissingKey(t *testing.T, s adapter.Storage, k keyFunc, _ Quirks) {
-	wantMissing(t, s, k("missing"))
+func testMissingKey(t *testing.T, s adapter.Storage, k keyFunc) {
+	ctx := t.Context()
+	wantMissing(t, s, k("m"))
+	if _, err := s.GetDel(ctx, k("m")); !errors.Is(err, adapter.ErrNotFound) {
+		t.Errorf("GetDel() = %v, want ErrNotFound", err)
+	}
+	if _, err := s.TTL(ctx, k("m")); !errors.Is(err, adapter.ErrNotFound) {
+		t.Errorf("TTL() = %v, want ErrNotFound", err)
+	}
+	if err := s.Expire(ctx, k("m"), longTTL); !errors.Is(err, adapter.ErrNotFound) {
+		t.Errorf("Expire() = %v, want ErrNotFound", err)
+	}
+	if err := s.Expire(ctx, k("m"), 0); !errors.Is(err, adapter.ErrNotFound) {
+		t.Errorf("Expire(0) = %v, want ErrNotFound", err)
+	}
+	if err := s.SetKeepTTL(ctx, k("m"), "v"); !errors.Is(err, adapter.ErrNotFound) {
+		t.Errorf("SetKeepTTL() = %v, want ErrNotFound", err)
+	}
+	wantMissing(t, s, k("m"))
 }
 
-func testSetOverwrites(t *testing.T, s adapter.Storage, k keyFunc, q Quirks) {
+func testSetOverwrites(t *testing.T, s adapter.Storage, k keyFunc) {
 	mustSet(t, s, k("a"), "old", longTTL)
 	mustSet(t, s, k("a"), "new", 0)
 	wantValue(t, s, k("a"), "new")
+	wantPersistent(t, s, k("a"))
+}
 
-	// The second Set carried no TTL, so the first one must be gone too.
-	// 第二次 Set 没有带 TTL，所以第一次设置的 TTL 也必须被清除。
-	ttl, err := s.TTL(k("a"))
-	if err != nil {
-		t.Fatalf("TTL(%q) = _, %v, want nil error", k("a"), err)
-	}
-	if want := -1 * q.sentinelUnit(); ttl != want {
-		t.Errorf("TTL(%q) after Set without TTL = %v, want %v", k("a"), ttl, want)
+func testNonPositiveTTLPersists(t *testing.T, s adapter.Storage, k keyFunc) {
+	mustSet(t, s, k("zero"), "v", 0)
+	mustSet(t, s, k("negative"), "v", -time.Second)
+	wantPersistent(t, s, k("zero"))
+	wantPersistent(t, s, k("negative"))
+}
+
+func testValuesRoundTrip(t *testing.T, s adapter.Storage, k keyFunc) {
+	values := []string{"", "line1\nline2", "nul\x00byte", "\xff\xfe", `{"json":true}`, strings.Repeat("x", 1<<16)}
+	for i, value := range values {
+		key := k("v" + string(rune('a'+i)))
+		mustSet(t, s, key, value, longTTL)
+		wantValue(t, s, key, value)
 	}
 }
 
-func testSetWithoutTTLPersists(t *testing.T, s adapter.Storage, k keyFunc, q Quirks) {
-	mustSet(t, s, k("a"), "value", 0)
-	wantValue(t, s, k("a"), "value")
+func testExpiry(t *testing.T, s adapter.Storage, k keyFunc) {
+	ctx := t.Context()
+	mustSet(t, s, k("a"), "v", time.Second)
+	// Second-granularity drivers need more than two seconds | 秒级精度的驱动需要两秒以上
+	time.Sleep(2100 * time.Millisecond)
 
-	ttl, err := s.TTL(k("a"))
-	if err != nil {
-		t.Fatalf("TTL(%q) = _, %v, want nil error", k("a"), err)
+	if ok, err := s.Exists(ctx, k("a")); err != nil || ok {
+		t.Errorf("Exists() = %v, %v, want false, nil", ok, err)
 	}
-	if want := -1 * q.sentinelUnit(); ttl != want {
-		t.Errorf("TTL(%q) = %v, want %v for a key without expiration", k("a"), ttl, want)
-	}
-}
-
-func testValuesRoundTrip(t *testing.T, s adapter.Storage, k keyFunc, _ Quirks) {
-	values := map[string]string{
-		"empty":     "",
-		"space":     "  padded  ",
-		"newline":   "line1\nline2\r\n",
-		"unicode":   "中文 🙂 ñ",
-		"json":      `{"loginId":"1000","device":"default"}`,
-		"glob":      `a*b?c[d]\e`,
-		"colon":     "KICK_OUT:1700000000",
-		"null-byte": "a\x00b",
-	}
-	for name, value := range values {
-		mustSet(t, s, k(name), value, longTTL)
-		wantValue(t, s, k(name), value)
-	}
-}
-
-func testExpiry(t *testing.T, s adapter.Storage, k keyFunc, _ Quirks) {
-	mustSet(t, s, k("a"), "value", time.Second)
-	wantValue(t, s, k("a"), "value")
-
-	// Drivers may round to whole seconds, so allow up to two extra seconds.
-	// 驱动可能按整秒取整，因此最多多等两秒。
-	deadline := time.Now().Add(3500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if _, err := s.Get(k("a")); err != nil {
-			wantMissing(t, s, k("a"))
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Errorf("Get(%q) still succeeds 3.5s after Set with a 1s TTL", k("a"))
-}
-
-func testSetKeepTTL(t *testing.T, s adapter.Storage, k keyFunc, _ Quirks) {
-	mustSet(t, s, k("a"), "old", longTTL)
-
-	if err := s.SetKeepTTL(k("a"), "new"); err != nil {
-		t.Fatalf("SetKeepTTL(%q) = %v, want nil", k("a"), err)
-	}
-	wantValue(t, s, k("a"), "new")
-
-	ttl, err := s.TTL(k("a"))
-	if err != nil {
-		t.Fatalf("TTL(%q) = _, %v, want nil error", k("a"), err)
-	}
-	if ttl <= longTTL/2 || ttl > longTTL {
-		t.Errorf("TTL(%q) after SetKeepTTL = %v, want within (%v, %v]", k("a"), ttl, longTTL/2, longTTL)
-	}
-}
-
-func testSetKeepTTLMissingKey(t *testing.T, s adapter.Storage, k keyFunc, _ Quirks) {
-	if err := s.SetKeepTTL(k("missing"), "value"); err == nil {
-		t.Errorf("SetKeepTTL(%q) = nil, want an error for a missing key", k("missing"))
-	}
-	// A failed SetKeepTTL must not create the key | 失败的 SetKeepTTL 不能把键创建出来
-	wantMissing(t, s, k("missing"))
-}
-
-func testSetKeepTTLOnPersistentKey(t *testing.T, s adapter.Storage, k keyFunc, q Quirks) {
-	mustSet(t, s, k("a"), "old", 0)
-
-	if err := s.SetKeepTTL(k("a"), "new"); err != nil {
-		t.Fatalf("SetKeepTTL(%q) = %v, want nil", k("a"), err)
-	}
-	wantValue(t, s, k("a"), "new")
-
-	ttl, err := s.TTL(k("a"))
-	if err != nil {
-		t.Fatalf("TTL(%q) = _, %v, want nil error", k("a"), err)
-	}
-	if want := -1 * q.sentinelUnit(); ttl != want {
-		t.Errorf("TTL(%q) = %v, want %v: the key must stay persistent", k("a"), ttl, want)
-	}
-}
-
-func testDelete(t *testing.T, s adapter.Storage, k keyFunc, _ Quirks) {
-	mustSet(t, s, k("a"), "1", longTTL)
-	mustSet(t, s, k("b"), "2", longTTL)
-	mustSet(t, s, k("keep"), "3", longTTL)
-
-	if err := s.Delete(k("a"), k("b"), k("missing")); err != nil {
-		t.Fatalf("Delete(a, b, missing) = %v, want nil", err)
+	if err := s.Expire(ctx, k("a"), longTTL); !errors.Is(err, adapter.ErrNotFound) {
+		t.Errorf("Expire() revived an expired key: %v", err)
 	}
 	wantMissing(t, s, k("a"))
-	wantMissing(t, s, k("b"))
-	wantValue(t, s, k("keep"), "3")
-
-	if err := s.Delete(k("missing")); err != nil {
-		t.Errorf("Delete(missing) = %v, want nil", err)
-	}
-	if err := s.Delete(); err != nil {
-		t.Errorf("Delete() with no keys = %v, want nil", err)
+	if ok, err := s.SetNX(ctx, k("a"), "again", longTTL); err != nil || !ok {
+		t.Errorf("SetNX() on an expired key = %v, %v, want true, nil", ok, err)
 	}
 }
 
-func testExists(t *testing.T, s adapter.Storage, k keyFunc, _ Quirks) {
-	if s.Exists(k("a")) {
-		t.Errorf("Exists(%q) = true before Set, want false", k("a"))
+func testSetNX(t *testing.T, s adapter.Storage, k keyFunc) {
+	ctx := t.Context()
+	if ok, err := s.SetNX(ctx, k("a"), "first", longTTL); err != nil || !ok {
+		t.Fatalf("SetNX() = %v, %v, want true, nil", ok, err)
 	}
-	mustSet(t, s, k("a"), "value", longTTL)
-	if !s.Exists(k("a")) {
-		t.Errorf("Exists(%q) = false after Set, want true", k("a"))
+	if ok, err := s.SetNX(ctx, k("a"), "second", longTTL); err != nil || ok {
+		t.Errorf("SetNX() again = %v, %v, want false, nil", ok, err)
 	}
-	// An empty value is still a present key | 值为空串的键仍然算存在
-	mustSet(t, s, k("empty"), "", longTTL)
-	if !s.Exists(k("empty")) {
-		t.Errorf("Exists(%q) = false for an empty value, want true", k("empty"))
+	wantValue(t, s, k("a"), "first")
+	wantExpiring(t, s, k("a"))
+
+	if ok, err := s.SetNX(ctx, k("p"), "v", 0); err != nil || !ok {
+		t.Fatalf("SetNX(ttl 0) = %v, %v, want true, nil", ok, err)
 	}
+	wantPersistent(t, s, k("p"))
 }
 
-func testExpire(t *testing.T, s adapter.Storage, k keyFunc, _ Quirks) {
-	mustSet(t, s, k("a"), "value", 0)
-
-	if err := s.Expire(k("a"), longTTL); err != nil {
-		t.Fatalf("Expire(%q, %v) = %v, want nil", k("a"), longTTL, err)
-	}
-	ttl, err := s.TTL(k("a"))
-	if err != nil {
-		t.Fatalf("TTL(%q) = _, %v, want nil error", k("a"), err)
-	}
-	if ttl <= longTTL/2 || ttl > longTTL {
-		t.Errorf("TTL(%q) after Expire = %v, want within (%v, %v]", k("a"), ttl, longTTL/2, longTTL)
-	}
-	wantValue(t, s, k("a"), "value")
-}
-
-func testExpireMissingKey(t *testing.T, s adapter.Storage, k keyFunc, q Quirks) {
-	err := s.Expire(k("missing"), longTTL)
-	if q.ExpireMissingKeyNoError {
-		if err != nil {
-			t.Errorf("Expire(missing) = %v, but the driver declares ExpireMissingKeyNoError; drop the quirk", err)
-		}
-	} else if err == nil {
-		t.Errorf("Expire(missing) = nil, want an error")
-	}
-	// Either way the key must not appear | 无论哪种情况，键都不能因此出现
-	wantMissing(t, s, k("missing"))
-}
-
-func testExpireZero(t *testing.T, s adapter.Storage, k keyFunc, q Quirks) {
-	mustSet(t, s, k("a"), "value", longTTL)
-
-	if err := s.Expire(k("a"), 0); err != nil {
-		t.Fatalf("Expire(%q, 0) = %v, want nil", k("a"), err)
-	}
-
-	if q.ExpireZeroDeletesKey {
-		if s.Exists(k("a")) {
-			t.Errorf("Expire(%q, 0) kept the key, but the driver declares ExpireZeroDeletesKey; drop the quirk", k("a"))
-		}
-		return
-	}
-
-	wantValue(t, s, k("a"), "value")
-	ttl, err := s.TTL(k("a"))
-	if err != nil {
-		t.Fatalf("TTL(%q) = _, %v, want nil error", k("a"), err)
-	}
-	if want := -1 * q.sentinelUnit(); ttl != want {
-		t.Errorf("TTL(%q) after Expire(0) = %v, want %v", k("a"), ttl, want)
-	}
-}
-
-func testTTL(t *testing.T, s adapter.Storage, k keyFunc, _ Quirks) {
-	mustSet(t, s, k("a"), "value", longTTL)
-
-	ttl, err := s.TTL(k("a"))
-	if err != nil {
-		t.Fatalf("TTL(%q) = _, %v, want nil error", k("a"), err)
-	}
-	if ttl <= longTTL/2 || ttl > longTTL {
-		t.Errorf("TTL(%q) = %v, want within (%v, %v]", k("a"), ttl, longTTL/2, longTTL)
-	}
-}
-
-func testTTLMissingKey(t *testing.T, s adapter.Storage, k keyFunc, q Quirks) {
-	ttl, err := s.TTL(k("missing"))
-
-	if q.TTLMissingKeyNoError {
-		if err != nil {
-			t.Errorf("TTL(missing) = _, %v, but the driver declares TTLMissingKeyNoError; drop the quirk", err)
-		}
-	} else if err == nil {
-		t.Errorf("TTL(missing) = _, nil, want an error")
-	}
-	if want := -2 * q.sentinelUnit(); ttl != want {
-		t.Errorf("TTL(missing) = %v, want %v", ttl, want)
-	}
-}
-
-func testKeys(t *testing.T, s adapter.Storage, k keyFunc, _ Quirks) {
-	mustSet(t, s, k("account:1000:web"), "t1", longTTL)
-	mustSet(t, s, k("account:1000:app"), "t2", longTTL)
-	mustSet(t, s, k("account:2000:web"), "t3", longTTL)
-	mustSet(t, s, k("token:t1"), "x", longTTL)
-
-	tests := []struct {
-		name    string
-		pattern string
-		want    []string
-	}{
-		{"prefix", k("account:1000:") + "*", []string{k("account:1000:app"), k("account:1000:web")}},
-		{"wider prefix", k("account:") + "*", []string{k("account:1000:app"), k("account:1000:web"), k("account:2000:web")}},
-		{"exact", k("token:t1"), []string{k("token:t1")}},
-		{"no match", k("nothing:") + "*", nil},
-	}
-	for _, tt := range tests {
-		got, err := s.Keys(tt.pattern)
-		if err != nil {
-			t.Errorf("%s: Keys(%q) = _, %v, want nil error", tt.name, tt.pattern, err)
-			continue
-		}
-		slices.Sort(got)
-		if !slices.Equal(got, tt.want) {
-			t.Errorf("%s: Keys(%q) = %q, want %q", tt.name, tt.pattern, got, tt.want)
-		}
-	}
-}
-
-func testConcurrentAccess(t *testing.T, s adapter.Storage, k keyFunc, _ Quirks) {
-	const (
-		workers = 8
-		rounds  = 50
+// winners runs fn concurrently and counts how many calls report success.
+// winners 并发执行 fn，统计成功的次数。
+func winners(fn func() bool) int {
+	var (
+		wg  sync.WaitGroup
+		mu  sync.Mutex
+		won int
 	)
-	shared := k("shared")
-	mustSet(t, s, shared, "v", longTTL)
-
-	// Pre-compute the keys: keyFunc must not be called from the goroutines below
-	// after the test has started to clean up.
-	// 预先生成键：下面的协程不应在用例开始清理之后再调用 keyFunc。
-	own := make([]string, workers)
-	for i := range workers {
-		own[i] = k("own:" + string(rune('a'+i)))
-	}
-
-	var wg sync.WaitGroup
-	errs := make(chan error, workers)
-	for i := range workers {
+	for range 32 {
 		wg.Go(func() {
-			for range rounds {
-				if err := s.Set(own[i], "v", longTTL); err != nil {
-					errs <- err
-					return
-				}
-				if _, err := s.Get(own[i]); err != nil {
-					errs <- err
-					return
-				}
-				// Operations on the shared key race with each other by design;
-				// only the data-race detector and panics matter here.
-				// 对共享键的操作本来就会相互竞争；这里只关心竞态检测器与 panic。
-				_ = s.SetKeepTTL(shared, "v")
-				_ = s.Expire(shared, longTTL)
-				_, _ = s.Get(shared)
-				_ = s.Exists(shared)
-				_, _ = s.TTL(shared)
+			if fn() {
+				mu.Lock()
+				defer mu.Unlock()
+				won++
 			}
 		})
 	}
 	wg.Wait()
-	close(errs)
+	return won
+}
 
-	for err := range errs {
-		t.Errorf("operation on a key owned by one goroutine failed: %v", err)
+func testSetNXConcurrent(t *testing.T, s adapter.Storage, k keyFunc) {
+	ctx, key := t.Context(), k("a")
+	if got := winners(func() bool { ok, err := s.SetNX(ctx, key, "v", longTTL); return err == nil && ok }); got != 1 {
+		t.Errorf("concurrent SetNX succeeded %d times, want 1", got)
 	}
+}
+
+func testSetKeepTTL(t *testing.T, s adapter.Storage, k keyFunc) {
+	ctx := t.Context()
+	mustSet(t, s, k("a"), "old", longTTL)
+	mustSet(t, s, k("p"), "old", 0)
+	for _, name := range []string{"a", "p"} {
+		if err := s.SetKeepTTL(ctx, k(name), "new"); err != nil {
+			t.Fatalf("SetKeepTTL() = %v, want nil", err)
+		}
+		wantValue(t, s, k(name), "new")
+	}
+	wantExpiring(t, s, k("a"))
+	wantPersistent(t, s, k("p"))
+}
+
+func testGetDel(t *testing.T, s adapter.Storage, k keyFunc) {
+	mustSet(t, s, k("a"), "v", longTTL)
+	if got, err := s.GetDel(t.Context(), k("a")); err != nil || got != "v" {
+		t.Errorf("GetDel() = %q, %v, want %q, nil", got, err, "v")
+	}
+	wantMissing(t, s, k("a"))
+}
+
+func testGetDelConcurrent(t *testing.T, s adapter.Storage, k keyFunc) {
+	ctx, key := t.Context(), k("a")
+	mustSet(t, s, key, "v", longTTL)
+	if got := winners(func() bool { _, err := s.GetDel(ctx, key); return err == nil }); got != 1 {
+		t.Errorf("concurrent GetDel succeeded %d times, want 1", got)
+	}
+}
+
+func testDelete(t *testing.T, s adapter.Storage, k keyFunc) {
+	ctx := t.Context()
+	mustSet(t, s, k("a"), "v", longTTL)
+	mustSet(t, s, k("b"), "v", longTTL)
+	if err := s.Delete(ctx, k("a"), k("b"), k("missing")); err != nil {
+		t.Errorf("Delete() = %v, want nil", err)
+	}
+	wantMissing(t, s, k("a"))
+	wantMissing(t, s, k("b"))
+	if err := s.Delete(ctx); err != nil {
+		t.Errorf("Delete() with no keys = %v, want nil", err)
+	}
+}
+
+func testExists(t *testing.T, s adapter.Storage, k keyFunc) {
+	mustSet(t, s, k("a"), "", longTTL)
+	for name, want := range map[string]bool{"a": true, "missing": false} {
+		if got, err := s.Exists(t.Context(), k(name)); err != nil || got != want {
+			t.Errorf("Exists(%q) = %v, %v, want %v, nil", name, got, err, want)
+		}
+	}
+}
+
+func testExpire(t *testing.T, s adapter.Storage, k keyFunc) {
+	mustSet(t, s, k("a"), "v", 0)
+	if err := s.Expire(t.Context(), k("a"), longTTL); err != nil {
+		t.Fatalf("Expire() = %v, want nil", err)
+	}
+	wantExpiring(t, s, k("a"))
+	wantValue(t, s, k("a"), "v")
+}
+
+func testExpireZero(t *testing.T, s adapter.Storage, k keyFunc) {
+	mustSet(t, s, k("a"), "v", longTTL)
+	mustSet(t, s, k("p"), "v", 0)
+	for _, name := range []string{"a", "p"} {
+		if err := s.Expire(t.Context(), k(name), 0); err != nil {
+			t.Fatalf("Expire(0) = %v, want nil", err)
+		}
+		wantValue(t, s, k(name), "v")
+		wantPersistent(t, s, k(name))
+	}
+}
+
+func testTTL(t *testing.T, s adapter.Storage, k keyFunc) {
+	mustSet(t, s, k("a"), "v", longTTL)
+	mustSet(t, s, k("p"), "v", 0)
+	wantExpiring(t, s, k("a"))
+	wantPersistent(t, s, k("p"))
+}
+
+func testScan(t *testing.T, s adapter.Storage, k keyFunc) {
+	want := []string{k("scan:a"), k("scan:b")}
+	for _, key := range want {
+		mustSet(t, s, key, "v", longTTL)
+	}
+	mustSet(t, s, k("other"), "v", longTTL)
+
+	var got []string
+	for key, err := range s.Scan(t.Context(), k("scan:*")) {
+		if err != nil {
+			t.Fatalf("Scan() = %v, want nil", err)
+		}
+		got = append(got, key)
+	}
+	slices.Sort(got)
+	// Scanning may report a key twice | 扫描可能重复返回同一个键
+	if got = slices.Compact(got); !slices.Equal(got, want) {
+		t.Errorf("Scan() = %v, want %v", got, want)
+	}
+
+	// Stopping early and writing during a scan must both be safe.
+	// 提前停止以及扫描中写入都必须安全。
+	for key, err := range s.Scan(t.Context(), k("scan:*")) {
+		if err != nil {
+			t.Fatalf("Scan() = %v, want nil", err)
+		}
+		if err := s.Delete(t.Context(), key); err != nil {
+			t.Errorf("Delete() during Scan = %v, want nil", err)
+		}
+		break
+	}
+}
+
+func testCanceledContext(t *testing.T, s adapter.Storage, k keyFunc) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := s.Set(ctx, k("a"), "v", longTTL); !errors.Is(err, context.Canceled) {
+		t.Errorf("Set() = %v, want context.Canceled", err)
+	}
+	wantMissing(t, s, k("a"))
+	if _, err := s.Get(ctx, k("a")); !errors.Is(err, context.Canceled) {
+		t.Errorf("Get() = %v, want context.Canceled", err)
+	}
+}
+
+func testConcurrentAccess(t *testing.T, s adapter.Storage, k keyFunc) {
+	ctx, shared := t.Context(), k("shared")
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			for range 20 {
+				_ = s.Set(ctx, shared, "v", longTTL)
+				_, _ = s.Get(ctx, shared)
+				_ = s.SetKeepTTL(ctx, shared, "v")
+				_ = s.Expire(ctx, shared, longTTL)
+				_, _ = s.TTL(ctx, shared)
+				_ = s.Delete(ctx, shared)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// testSets checks the optional adapter.SetStore capability.
+// testSets 检查可选的 adapter.SetStore 能力。
+func testSets(t *testing.T, s adapter.Storage, k keyFunc) {
+	sets, ok := s.(adapter.SetStore)
+	if !ok {
+		t.Skip("driver has no sets | 驱动不支持集合")
+	}
+	ctx := t.Context()
+	key := k("set")
+
+	add := func(member string, ttl time.Duration) {
+		t.Helper()
+		if err := sets.SAdd(ctx, key, member, ttl); err != nil {
+			t.Fatalf("SAdd(%q, %s): %v", member, ttl, err)
+		}
+	}
+	remove := func(members ...string) {
+		t.Helper()
+		if err := sets.SRem(ctx, key, members...); err != nil {
+			t.Fatalf("SRem(%q): %v", members, err)
+		}
+	}
+	wantMembers := func(want ...string) {
+		t.Helper()
+		got, err := sets.SMembers(ctx, key)
+		if err != nil {
+			t.Fatalf("SMembers: %v", err)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Fatalf("SMembers = %q, want %q", got, want)
+		}
+	}
+	lifetime := func() time.Duration {
+		t.Helper()
+		ttl, err := s.TTL(ctx, key)
+		if err != nil {
+			t.Fatalf("TTL: %v", err)
+		}
+		return ttl
+	}
+
+	wantMembers()
+	add("a", time.Hour)
+	add("b", time.Minute)
+	add("a", time.Minute)
+	wantMembers("a", "b")
+	// A shorter ttl must not shorten the set | 更短的 ttl 不能缩短集合有效期
+	if ttl := lifetime(); ttl <= 30*time.Minute {
+		t.Fatalf("TTL = %s, want about an hour", ttl)
+	}
+
+	add("c", 0)
+	add("d", time.Minute)
+	if ttl := lifetime(); ttl != adapter.NoExpiry {
+		t.Fatalf("TTL = %s, a persistent set must stay persistent", ttl)
+	}
+
+	remove("a", "missing")
+	wantMembers("b", "c", "d")
+	remove("b", "c", "d")
+	wantMembers()
 }

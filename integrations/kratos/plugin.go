@@ -1,18 +1,25 @@
 package kratos
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
-	"sort"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/go-kratos/kratos/v2/middleware"
 	"github.com/go-kratos/kratos/v2/transport"
+
 	"github.com/sa-tokens/sa-token-go/core"
+	"github.com/sa-tokens/sa-token-go/stputil"
 )
 
 // Plugin 认证引擎
 type Plugin struct {
+	err     error // invalid rules | 无效规则
 	manager *core.Manager
 	rules   []Rule
 	options *PluginOptions
@@ -49,7 +56,7 @@ const satokenTokenCtxKey = "satoken_token"
 // TokenInterceptor 将解析到的 token 放入 context.Context，供下游读取
 func (e *Plugin) TokenInterceptor() middleware.Middleware {
 	return func(handler middleware.Handler) middleware.Handler {
-		return func(ctx context.Context, req interface{}) (interface{}, error) {
+		return func(ctx context.Context, req any) (any, error) {
 			tok := core.ReadTokenFromRequest(NewKratosContext(ctx), e.manager)
 			ctx = context.WithValue(ctx, satokenTokenCtxKey, tok)
 			return handler(ctx, req)
@@ -57,10 +64,16 @@ func (e *Plugin) TokenInterceptor() middleware.Middleware {
 	}
 }
 
+// Err reports rules that could not be built; check it at startup.
+// Err 返回构建失败的规则，应在启动时检查。
+func (e *Plugin) Err() error {
+	return e.err
+}
+
 // Server 返回Kratos中间件
 func (e *Plugin) Server() middleware.Middleware {
 	return func(handler middleware.Handler) middleware.Handler {
-		return func(ctx context.Context, req interface{}) (reply interface{}, err error) {
+		return func(ctx context.Context, req any) (reply any, err error) {
 			info, ok := transport.FromServerContext(ctx)
 			if !ok {
 				return handler(ctx, req)
@@ -74,15 +87,29 @@ func (e *Plugin) Server() middleware.Middleware {
 				return handler(ctx, req)
 			}
 
-			rule, found := e.findRule(operation)
+			// A bad rule may have been meant to protect this operation.
+			// 写错的规则可能本来要保护这个接口。
+			if e.err != nil {
+				return nil, e.options.ErrorHandler(ctx, e.err)
+			}
 
-			if !found {
+			// Every matching rule applies, so a broad rule cannot replace a
+			// stricter one.
+			// 所有匹配的规则都要通过，宽泛的规则无法顶替更严格的规则。
+			rules := e.matchingRules(operation)
+
+			if len(rules) == 0 {
 				if e.options.DefaultRequireLogin {
 					if !saCtx.IsLogin() {
 						return nil, e.options.ErrorHandler(ctx, core.ErrNotLogin)
 					}
 				}
 				ctx = context.WithValue(ctx, "satoken", saCtx)
+				if e.options.DefaultRequireLogin {
+					if id, err := saCtx.GetLoginID(); err == nil {
+						ctx = stputil.NewContext(ctx, id)
+					}
+				}
 				return handler(ctx, req)
 			}
 
@@ -91,13 +118,16 @@ func (e *Plugin) Server() middleware.Middleware {
 				return nil, e.options.ErrorHandler(ctx, core.ErrNotLogin)
 			}
 
-			for _, checker := range rule.Checkers {
-				if err := checker.Check(ctx, e.manager, loginID); err != nil {
-					return nil, e.options.ErrorHandler(ctx, err)
+			for _, rule := range rules {
+				for _, checker := range rule.Checkers {
+					if err := checker.Check(ctx, e.manager, loginID); err != nil {
+						return nil, e.options.ErrorHandler(ctx, err)
+					}
 				}
 			}
 
 			ctx = context.WithValue(ctx, "satoken", saCtx)
+			ctx = stputil.NewContext(ctx, loginID)
 			return handler(ctx, req)
 		}
 	}
@@ -107,7 +137,7 @@ func (e *Plugin) Server() middleware.Middleware {
 // 使用 Ant 风格通配符进行路径匹配
 func (e *Plugin) PathAuthMiddleware(config *core.PathAuthConfig) middleware.Middleware {
 	return func(handler middleware.Handler) middleware.Handler {
-		return func(ctx context.Context, req interface{}) (reply interface{}, err error) {
+		return func(ctx context.Context, req any) (reply any, err error) {
 			info, ok := transport.FromServerContext(ctx)
 			if !ok {
 				return handler(ctx, req)
@@ -128,7 +158,7 @@ func (e *Plugin) PathAuthMiddleware(config *core.PathAuthConfig) middleware.Midd
 			token := saCtx.GetTokenValue()
 
 			// 处理路径鉴权
-			result := core.ProcessAuth(path, token, config, e.manager)
+			result := core.ProcessAuth(ctx, path, token, config, e.manager)
 
 			if result.ShouldReject() {
 				return nil, e.options.ErrorHandler(ctx, core.NewPathAuthRequiredError(path))
@@ -138,6 +168,7 @@ func (e *Plugin) PathAuthMiddleware(config *core.PathAuthConfig) middleware.Midd
 			if result.IsValid && result.TokenInfo != nil {
 				ctx = context.WithValue(ctx, "satoken", saCtx)
 				ctx = context.WithValue(ctx, "loginID", result.LoginID())
+				ctx = stputil.NewContext(ctx, result.LoginID())
 			}
 
 			return handler(ctx, req)
@@ -201,8 +232,13 @@ func (e *Plugin) PatternMatcher(pattern string) *RuleBuilder {
 	}
 }
 
-// RegexMatcher 正则匹配
+// RegexMatcher 正则匹配。表达式无效时记录错误：见 Err，中间件会拒绝请求。
+// RegexMatcher matches by regular expression. An invalid one is recorded: see
+// Err; the middleware then refuses requests.
 func (e *Plugin) RegexMatcher(regex string) *RuleBuilder {
+	if _, err := regexp.Compile(regex); err != nil {
+		e.err = errors.Join(e.err, fmt.Errorf("%w: rule regex: %w", core.ErrInvalidConfig, err))
+	}
 	return &RuleBuilder{
 		plugin:   e,
 		matcher:  newRegexMatcher(regex),
@@ -361,27 +397,20 @@ func (e *Plugin) shouldSkip(operation string) bool {
 	return false
 }
 
-func (e *Plugin) findRule(operation string) (Rule, bool) {
-	var matchedRules []Rule
-
-	// 找出所有匹配的规则
+// matchingRules returns every rule that matches, highest priority first; rules
+// of equal priority keep their registration order.
+// matchingRules 返回所有匹配的规则，按优先级降序；优先级相同的保持注册顺序。
+func (e *Plugin) matchingRules(operation string) []Rule {
+	var matched []Rule
 	for _, rule := range e.rules {
 		if rule.Matcher.Match(operation) {
-			matchedRules = append(matchedRules, rule)
+			matched = append(matched, rule)
 		}
 	}
-
-	if len(matchedRules) == 0 {
-		return Rule{}, false
-	}
-
-	// 按优先级排序（降序）
-	sort.Slice(matchedRules, func(i, j int) bool {
-		return matchedRules[i].Priority > matchedRules[j].Priority
+	slices.SortStableFunc(matched, func(a, b Rule) int {
+		return cmp.Compare(b.Priority, a.Priority)
 	})
-
-	// 返回优先级最高的规则
-	return matchedRules[0], true
+	return matched
 }
 
 func (e *Plugin) addRule(rule Rule) {
@@ -413,14 +442,14 @@ func matchPattern(pattern, str string) bool {
 	}
 
 	// 前缀匹配 prefix*
-	if strings.HasSuffix(pattern, "*") {
-		prefix := strings.TrimSuffix(pattern, "*")
+	if before, ok := strings.CutSuffix(pattern, "*"); ok {
+		prefix := before
 		return strings.HasPrefix(str, prefix)
 	}
 
 	// 后缀匹配 *suffix
-	if strings.HasPrefix(pattern, "*") {
-		suffix := strings.TrimPrefix(pattern, "*")
+	if after, ok := strings.CutPrefix(pattern, "*"); ok {
+		suffix := after
 		return strings.HasSuffix(str, suffix)
 	}
 

@@ -1,8 +1,11 @@
 package router
 
 import (
-	"github.com/sa-tokens/sa-token-go/core/manager"
+	"context"
+	"path"
 	"strings"
+
+	"github.com/sa-tokens/sa-token-go/core/manager"
 )
 
 // MatchPath matches a path against a pattern (Ant-style wildcard) | 匹配路径与模式（Ant风格通配符）
@@ -17,9 +20,10 @@ func MatchPath(path, pattern string) bool {
 		return true
 	}
 
-	if strings.HasSuffix(pattern, "/**") {
-		prefix := pattern[:len(pattern)-3]
-		return strings.HasPrefix(path, prefix)
+	// Whole segments only: "/public/**" does not cover "/publicadmin".
+	// 按整段匹配："/public/**" 不覆盖 "/publicadmin"。
+	if prefix, ok := strings.CutSuffix(pattern, "/**"); ok {
+		return path == prefix || strings.HasPrefix(path, prefix+"/")
 	}
 
 	if strings.HasPrefix(pattern, "*") {
@@ -29,7 +33,7 @@ func MatchPath(path, pattern string) bool {
 
 	if strings.HasSuffix(pattern, "/*") {
 		prefix := pattern[:len(pattern)-2]
-		if strings.HasPrefix(path, prefix) {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") {
 			suffix := path[len(prefix):]
 			if suffix == "" || suffix == "/" {
 				return true
@@ -55,7 +59,37 @@ func MatchAny(path string, patterns []string) bool {
 // NeedAuth determines if authentication is needed for a path | 判断路径是否需要鉴权
 // Returns true if path matches include patterns but not exclude patterns | 如果路径匹配包含模式但不匹配排除模式，返回true
 func NeedAuth(path string, include, exclude []string) bool {
-	return MatchAny(path, include) && !MatchAny(path, exclude)
+	// Routers differ in resolving "." and "..", ignoring case and ignoring a
+	// trailing slash, so a path needs authentication if any reading of it does.
+	// 各框架对 "."、".."、大小写和结尾斜杠的处理不同，任一读法需要鉴权就鉴权。
+	needs := func(p string, include, exclude []string) bool {
+		return MatchAny(p, include) && !MatchAny(p, exclude)
+	}
+	cleaned := cleanPath(path)
+	for _, p := range []string{path, cleaned, "/" + strings.Trim(cleaned, "/")} {
+		if needs(p, include, exclude) || needs(strings.ToLower(p), lowered(include), lowered(exclude)) {
+			return true
+		}
+	}
+	return false
+}
+
+func lowered(patterns []string) []string {
+	out := make([]string, len(patterns))
+	for i, p := range patterns {
+		out[i] = strings.ToLower(p)
+	}
+	return out
+}
+
+// cleanPath resolves dot segments and repeated slashes, keeping a trailing slash.
+// cleanPath 解析点段和重复斜杠，保留结尾斜杠。
+func cleanPath(p string) string {
+	cleaned := path.Clean("/" + p)
+	if strings.HasSuffix(p, "/") && cleaned != "/" {
+		cleaned += "/"
+	}
+	return cleaned
 }
 
 // PathAuthConfig path-based authentication configuration | 基于路径的鉴权配置
@@ -137,7 +171,7 @@ func (r *AuthResult) LoginID() string {
 // ProcessAuth processes authentication for a request path | 处理请求路径的鉴权
 // This function checks if the path requires authentication, validates the token,
 // and returns an AuthResult with all relevant information | 此函数检查路径是否需要鉴权，验证token，并返回包含所有相关信息的AuthResult
-func ProcessAuth(path, tokenStr string, config *PathAuthConfig, mgr *manager.Manager) *AuthResult {
+func ProcessAuth(ctx context.Context, path, tokenStr string, config *PathAuthConfig, mgr *manager.Manager) *AuthResult {
 	needAuth := config.Check(path)
 
 	token := tokenStr
@@ -145,9 +179,9 @@ func ProcessAuth(path, tokenStr string, config *PathAuthConfig, mgr *manager.Man
 	var tokenInfo *manager.TokenInfo
 
 	if token != "" {
-		isValid = mgr.IsLogin(token)
+		isValid = mgr.IsLogin(ctx, token)
 		if isValid {
-			info, err := mgr.GetTokenInfo(token)
+			info, err := mgr.GetTokenInfo(ctx, token)
 			if err == nil && info != nil {
 				tokenInfo = info
 				if needAuth && config.Validator != nil {
@@ -175,7 +209,7 @@ type PathAuthHandler interface {
 
 // CheckPathAuth checks path authentication using the handler interface | 使用处理器接口检查路径鉴权
 // Returns true if authentication is required and should be rejected | 如果需要鉴权且应该被拒绝，返回true
-func CheckPathAuth(handler PathAuthHandler) bool {
+func CheckPathAuth(ctx context.Context, handler PathAuthHandler) bool {
 	path := handler.GetPath()
 	token := handler.GetToken()
 	manager := handler.GetManager()
@@ -185,7 +219,7 @@ func CheckPathAuth(handler PathAuthHandler) bool {
 		config = NewPathAuthConfig().SetInclude([]string{"/**"})
 	}
 
-	result := ProcessAuth(path, token, config, manager)
+	result := ProcessAuth(ctx, path, token, config, manager)
 
 	return result.ShouldReject()
 }

@@ -1,7 +1,6 @@
 package stputil
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -15,7 +14,7 @@ func TestSetTokenValueToCtx_GetLoginIDFromCtx(t *testing.T) {
 	tok, err := Login("ctx-user")
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := t.Context()
 	ctx = SetTokenValueToCtx(ctx, tok)
 	id, err := GetLoginIDFromCtx(ctx)
 	require.NoError(t, err)
@@ -24,7 +23,7 @@ func TestSetTokenValueToCtx_GetLoginIDFromCtx(t *testing.T) {
 
 func TestGetLoginIDFromCtx_SwitchToPriority(t *testing.T) {
 	setupTestManager()
-	ctx := context.Background()
+	ctx := t.Context()
 	ctx = SetTokenValueToCtx(ctx, "ignored")
 	ctx = SwitchTo(ctx, "ghost")
 	id, err := GetLoginIDFromCtx(ctx)
@@ -34,7 +33,7 @@ func TestGetLoginIDFromCtx_SwitchToPriority(t *testing.T) {
 
 func TestGetLoginIDFromCtx_NoToken_ErrNotLogin(t *testing.T) {
 	setupTestManager()
-	_, err := GetLoginIDFromCtx(context.Background())
+	_, err := GetLoginIDFromCtx(t.Context())
 	assert.Error(t, err)
 	assert.True(t, errors.Is(err, core.ErrNotLogin))
 }

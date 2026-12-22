@@ -11,10 +11,10 @@ type ClientCredentialsHandler struct{}
 func (ClientCredentialsHandler) Type() string { return "client_credentials" }
 
 // Authorize issues token for the client itself | 以 client 为主体颁发 token
-func (ClientCredentialsHandler) Authorize(ctx adapter.RequestContext, deps Deps) (*Result, error) {
-	clientID := ctx.GetPostForm("client_id")
-	clientSecret := ctx.GetPostForm("client_secret")
-	scope := ctx.GetPostForm("scope")
+func (ClientCredentialsHandler) Authorize(rc adapter.RequestContext, deps Deps) (*Result, error) {
+	clientID := rc.GetPostForm("client_id")
+	clientSecret := rc.GetPostForm("client_secret")
+	scope := rc.GetPostForm("scope")
 	if clientID == "" {
 		return nil, errs.ErrOAuth2ParamMissing("client_id")
 	}
@@ -30,7 +30,7 @@ func (ClientCredentialsHandler) Authorize(ctx adapter.RequestContext, deps Deps)
 			return nil, err
 		}
 	}
-	tok, err := deps.Server.IssueAccessToken(clientID, clientID, scopes)
+	tok, err := deps.Server.IssueClientToken(rc.Context(), clientID, scopes)
 	if err != nil {
 		return nil, err
 	}

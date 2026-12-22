@@ -16,9 +16,6 @@ type NoopHandler struct {
 func (h NoopHandler) Name() string { return h.N }
 
 // AfterIssue no-op | 空实现
-func (h NoopHandler) AfterIssue(loginID, clientID string, scopes []string) error {
-	_ = loginID
-	_ = clientID
-	_ = scopes
+func (h NoopHandler) AfterIssue(_, _ string, _ []string) error {
 	return nil
 }

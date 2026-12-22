@@ -2,7 +2,9 @@ package redis
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"iter"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -12,7 +14,6 @@ import (
 // Storage Redis存储实现
 type Storage struct {
 	client    *redis.Client
-	ctx       context.Context
 	opTimeout time.Duration
 }
 
@@ -33,7 +34,7 @@ type Config struct {
 }
 
 // NewStorage 通过Redis URL创建存储
-func NewStorage(url string) (adapter.Storage, error) {
+func NewStorage(url string) (*Storage, error) {
 	opts, err := redis.ParseURL(url)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse redis url: %w", err)
@@ -49,13 +50,12 @@ func NewStorage(url string) (adapter.Storage, error) {
 
 	return &Storage{
 		client:    client,
-		ctx:       ctx,
 		opTimeout: 3 * time.Second,
 	}, nil
 }
 
 // NewStorageFromConfig 通过配置创建存储
-func NewStorageFromConfig(cfg *Config) (adapter.Storage, error) {
+func NewStorageFromConfig(cfg *Config) (*Storage, error) {
 	client := redis.NewClient(&redis.Options{
 		Addr:         fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
 		Password:     cfg.Password,
@@ -80,161 +80,208 @@ func NewStorageFromConfig(cfg *Config) (adapter.Storage, error) {
 
 	return &Storage{
 		client:    client,
-		ctx:       ctx,
 		opTimeout: opTimeout,
 	}, nil
 }
 
 // NewStorageFromClient 从已有的Redis客户端创建存储
-func NewStorageFromClient(client *redis.Client) adapter.Storage {
+func NewStorageFromClient(client *redis.Client) *Storage {
 	return &Storage{
 		client:    client,
-		ctx:       context.Background(),
 		opTimeout: 3 * time.Second,
 	}
 }
 
-// getKey 获取完整的键名（Storage 层不处理前缀，前缀由 Manager 层统一管理）
-func (s *Storage) getKey(key string) string {
-	return key
-}
+var (
+	_ adapter.Storage  = (*Storage)(nil)
+	_ adapter.SetStore = (*Storage)(nil)
+)
 
-// Set 设置键值对
-func (s *Storage) Set(key string, value any, expiration time.Duration) error {
-	ctx, cancel := s.withTimeout()
-	defer cancel()
-	return s.client.Set(ctx, s.getKey(key), value, expiration).Err()
-}
-
-// SetKeepTTL Sets value without modifying TTL | 设置键值但保持原有TTL不变
-func (s *Storage) SetKeepTTL(key string, value any) error {
-	ctx, cancel := s.withTimeout()
-	defer cancel()
-
-	// 无键则直接失败（对齐内存版 SetKeepTTL）
-	exists, err := s.client.Exists(ctx, s.getKey(key)).Result()
-	if err != nil {
-		return err
-	}
-	if exists == 0 {
-		return fmt.Errorf("key not found: %s", key)
-	}
-
-	// Use SET key value KeepTTL | 使用 SET key value KeepTTL
-	return s.client.SetArgs(ctx, s.getKey(key), value, redis.SetArgs{
-		KeepTTL: true, // Keep original TTL | 保留原有TTL
-	}).Err()
-}
+// addMember adds a member and only ever lengthens the lifetime of the set, in
+// one step so that concurrent logins cannot shorten it.
+// addMember 添加成员且只延长集合有效期；用一段脚本完成，避免并发登录把有效期改短。
+var addMember = redis.NewScript(`
+local existed = redis.call('exists', KEYS[1])
+redis.call('sadd', KEYS[1], ARGV[1])
+local ttl = tonumber(ARGV[2])
+if ttl <= 0 then
+	redis.call('persist', KEYS[1])
+elseif existed == 0 then
+	redis.call('pexpire', KEYS[1], ttl)
+else
+	local current = redis.call('pttl', KEYS[1])
+	if current >= 0 and current < ttl then
+		redis.call('pexpire', KEYS[1], ttl)
+	end
+end
+return 1
+`)
 
 // Get 获取值
-func (s *Storage) Get(key string) (any, error) {
-	ctx, cancel := s.withTimeout()
+func (s *Storage) Get(ctx context.Context, key string) (string, error) {
+	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()
-	val, err := s.client.Get(ctx, s.getKey(key)).Result()
-	if err == redis.Nil {
-		return nil, fmt.Errorf("key not found: %s", key)
+	val, err := s.client.Get(ctx, key).Result()
+	return val, notFound(err)
+}
+
+// Set 设置键值对；ttl <= 0 表示永不过期
+func (s *Storage) Set(ctx context.Context, key, value string, ttl time.Duration) error {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	// go-redis reads -1 as KEEPTTL, so clamp | go-redis 把 -1 当作 KEEPTTL，需要归零
+	return s.client.Set(ctx, key, value, max(ttl, 0)).Err()
+}
+
+// SetNX 仅当键不存在时写入
+func (s *Storage) SetNX(ctx context.Context, key, value string, ttl time.Duration) (bool, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	err := s.client.SetArgs(ctx, key, value, redis.SetArgs{Mode: "NX", TTL: max(ttl, 0)}).Err()
+	if errors.Is(err, redis.Nil) {
+		return false, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	return val, nil
+	return err == nil, err
+}
+
+// SetKeepTTL 设置键值但保持原有TTL不变；SET XX KEEPTTL 在一条命令内完成
+func (s *Storage) SetKeepTTL(ctx context.Context, key, value string) error {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	return notFound(s.client.SetArgs(ctx, key, value, redis.SetArgs{Mode: "XX", KeepTTL: true}).Err())
+}
+
+// GetDel 原子地读取并删除键（需要 Redis 6.2 及以上）
+func (s *Storage) GetDel(ctx context.Context, key string) (string, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	val, err := s.client.GetDel(ctx, key).Result()
+	return val, notFound(err)
 }
 
 // Delete 删除键
-func (s *Storage) Delete(keys ...string) error {
+func (s *Storage) Delete(ctx context.Context, keys ...string) error {
 	if len(keys) == 0 {
-		return nil
+		return ctx.Err()
 	}
-
-	ctx, cancel := s.withTimeout()
+	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()
-
-	fullKeys := make([]string, len(keys))
-	for i, key := range keys {
-		fullKeys[i] = s.getKey(key)
-	}
-	return s.client.Del(ctx, fullKeys...).Err()
+	return s.client.Del(ctx, keys...).Err()
 }
 
 // Exists 检查键是否存在
-func (s *Storage) Exists(key string) bool {
-	ctx, cancel := s.withTimeout()
+func (s *Storage) Exists(ctx context.Context, key string) (bool, error) {
+	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()
-	result, err := s.client.Exists(ctx, s.getKey(key)).Result()
-	if err != nil {
-		return false
-	}
-	return result > 0
+	n, err := s.client.Exists(ctx, key).Result()
+	return n > 0, err
 }
 
-// Keys 获取匹配模式的所有键
-func (s *Storage) Keys(pattern string) ([]string, error) {
-	ctx, cancel := s.withTimeout()
+// Expire 设置键的过期时间；ttl <= 0 改为永不过期
+func (s *Storage) Expire(ctx context.Context, key string, ttl time.Duration) error {
+	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()
 
 	var (
-		cursor uint64
-		result []string
+		changed bool
+		err     error
 	)
-
-	for {
-		keys, next, err := s.client.Scan(ctx, cursor, pattern, 1000).Result()
-		if err != nil {
-			return nil, err
-		}
-		if len(keys) > 0 {
-			result = append(result, keys...)
-		}
-		cursor = next
-		if cursor == 0 {
-			break
-		}
+	if ttl > 0 {
+		changed, err = s.client.Expire(ctx, key, ttl).Result()
+	} else {
+		changed, err = s.client.Persist(ctx, key).Result()
 	}
-	return result, nil
-}
-
-// Expire 设置键的过期时间
-func (s *Storage) Expire(key string, expiration time.Duration) error {
-	ctx, cancel := s.withTimeout()
-	defer cancel()
-	return s.client.Expire(ctx, s.getKey(key), expiration).Err()
-}
-
-// TTL 获取键的剩余生存时间
-func (s *Storage) TTL(key string) (time.Duration, error) {
-	ctx, cancel := s.withTimeout()
-	defer cancel()
-	return s.client.TTL(ctx, s.getKey(key)).Result()
-}
-
-// Clear 清空所有数据（警告：会清空整个 Redis，谨慎使用！应由 Manager 层控制）
-func (s *Storage) Clear() error {
-	ctx, cancel := s.withTimeout()
-	defer cancel()
-
-	var cursor uint64
-	for {
-		keys, next, err := s.client.Scan(ctx, cursor, "*", 1000).Result()
-		if err != nil {
-			return err
-		}
-		if len(keys) > 0 {
-			// Use UNLINK for async non-blocking deletion
-			if err := s.client.Unlink(ctx, keys...).Err(); err != nil {
-				return err
-			}
-		}
-		cursor = next
-		if cursor == 0 {
-			break
-		}
+	if err != nil || changed {
+		return err
+	}
+	// PERSIST also answers false for a key that has no TTL.
+	// 键本来就没有 TTL 时 PERSIST 同样返回 false。
+	n, err := s.client.Exists(ctx, key).Result()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return adapter.ErrNotFound
 	}
 	return nil
 }
 
+// TTL 获取键的剩余生存时间
+func (s *Storage) TTL(ctx context.Context, key string) (time.Duration, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	ttl, err := s.client.TTL(ctx, key).Result()
+	switch {
+	case err != nil:
+		return 0, err
+	case ttl == -2:
+		return 0, adapter.ErrNotFound
+	case ttl == -1:
+		return adapter.NoExpiry, nil
+	}
+	return ttl, nil
+}
+
+// SAdd 向集合添加成员，有效期只增不减
+func (s *Storage) SAdd(ctx context.Context, key, member string, ttl time.Duration) error {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	return addMember.Run(ctx, s.client, []string{key}, member, max(ttl, 0).Milliseconds()).Err()
+}
+
+// SRem 删除集合成员
+func (s *Storage) SRem(ctx context.Context, key string, members ...string) error {
+	if len(members) == 0 {
+		return ctx.Err()
+	}
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	values := make([]any, len(members))
+	for i, member := range members {
+		values[i] = member
+	}
+	return s.client.SRem(ctx, key, values...).Err()
+}
+
+// SMembers 返回集合的全部成员
+func (s *Storage) SMembers(ctx context.Context, key string) ([]string, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	return s.client.SMembers(ctx, key).Result()
+}
+
+// Scan yields the matching keys batch by batch; each batch has its own timeout.
+// Scan 分批产出匹配的键，每批单独计时。
+func (s *Storage) Scan(ctx context.Context, pattern string) iter.Seq2[string, error] {
+	return func(yield func(string, error) bool) {
+		var cursor uint64
+		for {
+			keys, next, err := s.scanBatch(ctx, cursor, pattern)
+			if err != nil {
+				yield("", err)
+				return
+			}
+			for _, key := range keys {
+				if !yield(key, nil) {
+					return
+				}
+			}
+			if cursor = next; cursor == 0 {
+				return
+			}
+		}
+	}
+}
+
+func (s *Storage) scanBatch(ctx context.Context, cursor uint64, pattern string) ([]string, uint64, error) {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	return s.client.Scan(ctx, cursor, pattern, 1000).Result()
+}
+
 // Ping 检查连接
-func (s *Storage) Ping() error {
-	ctx, cancel := s.withTimeout()
+func (s *Storage) Ping(ctx context.Context) error {
+	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()
 	return s.client.Ping(ctx).Err()
 }
@@ -249,12 +296,23 @@ func (s *Storage) GetClient() *redis.Client {
 	return s.client
 }
 
-// withTimeout returns a context with the configured per-operation timeout.
-func (s *Storage) withTimeout() (context.Context, context.CancelFunc) {
-	if s.opTimeout > 0 {
-		return context.WithTimeout(s.ctx, s.opTimeout)
+// notFound turns the Redis "nil reply" into adapter.ErrNotFound. The key is left
+// out of the message because keys embed tokens.
+// notFound 把 Redis 的空应答转为 adapter.ErrNotFound。错误信息不带键名：键中带有 Token。
+func notFound(err error) error {
+	if errors.Is(err, redis.Nil) {
+		return adapter.ErrNotFound
 	}
-	return context.WithCancel(s.ctx)
+	return err
+}
+
+// withTimeout bounds ctx with the configured per-operation timeout.
+// withTimeout 为 ctx 加上单次操作超时。
+func (s *Storage) withTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if s.opTimeout > 0 {
+		return context.WithTimeout(ctx, s.opTimeout)
+	}
+	return context.WithCancel(ctx)
 }
 
 // Builder Redis存储构建器
@@ -308,7 +366,7 @@ func (b *Builder) PoolSize(poolSize int) *Builder {
 }
 
 // Build 构建存储
-func (b *Builder) Build() (adapter.Storage, error) {
+func (b *Builder) Build() (*Storage, error) {
 	return NewStorageFromConfig(&Config{
 		Host:     b.host,
 		Port:     b.port,

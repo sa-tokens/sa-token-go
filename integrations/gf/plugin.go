@@ -1,13 +1,14 @@
 package gf
 
 import (
-	"errors"
+	"github.com/sa-tokens/sa-token-go/core/httpx"
 	"net/http"
 	"strings"
 
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/net/ghttp"
 	"github.com/sa-tokens/sa-token-go/core"
+	"github.com/sa-tokens/sa-token-go/stputil"
 )
 
 type MiddlewareType string
@@ -41,86 +42,66 @@ func (p *Plugin) TokenInterceptor() ghttp.HandlerFunc {
 	}
 }
 
-// AuthMiddleware authentication middleware | 认证中间件
+// AuthMiddleware requires a signed-in caller | 认证中间件：要求已登录
 func (p *Plugin) AuthMiddleware() ghttp.HandlerFunc {
 	return func(r *ghttp.Request) {
-		ctx := NewGFContext(r)
-		saCtx := core.NewContext(ctx, p.manager)
-		// Check login | 检查登录
-		if err := saCtx.CheckLogin(); err != nil {
-			writeErrorResponse(r, err)
+		rc := NewGFContext(r)
+		d := httpx.Authenticate(rc, p.manager)
+		if !d.Allow {
+			writeDecision(r, d)
 			return
 		}
-		// Store Sa-Token context in GoFrame context | 将Sa-Token上下文存储到GoFrame上下文
-		r.SetCtxVar("satoken", saCtx)
-
+		r.SetCtx(stputil.NewContext(r.Context(), d.LoginID))
+		r.SetCtxVar("satoken", core.NewContext(rc, p.manager))
 		r.Middleware.Next()
 	}
-
 }
 
-// PathAuthMiddleware path-based authentication middleware | 基于路径的鉴权中间件
+// PathAuthMiddleware applies the path rules of config | 基于路径的鉴权中间件
 func (p *Plugin) PathAuthMiddleware(config *core.PathAuthConfig) ghttp.HandlerFunc {
 	return func(r *ghttp.Request) {
 		path := r.Request.URL.Path
-		ctx := NewGFContext(r)
-		token := core.ReadTokenFromRequest(ctx, p.manager)
-
-		result := core.ProcessAuth(path, token, config, p.manager)
-
-		if result.ShouldReject() {
-			writeErrorResponse(r, core.NewPathAuthRequiredError(path))
+		rc := NewGFContext(r)
+		d := httpx.PathAuth(rc, p.manager, path, config)
+		if !d.Allow {
+			writeDecision(r, d)
 			return
 		}
-
-		if result.IsValid && result.TokenInfo != nil {
-			ctx := NewGFContext(r)
-			saCtx := core.NewContext(ctx, p.manager)
-			r.SetCtxVar("satoken", saCtx)
-			r.SetCtxVar("loginID", result.LoginID())
+		r.SetCtx(stputil.NewContext(r.Context(), d.LoginID))
+		if d.LoginID != "" {
+			r.SetCtxVar("satoken", core.NewContext(rc, p.manager))
+			r.SetCtxVar("loginID", d.LoginID)
 		}
-
 		r.Middleware.Next()
 	}
 }
 
-// PermissionRequired permission validation middleware | 权限验证中间件
+// PermissionRequired requires a permission | 权限验证中间件
 func (p *Plugin) PermissionRequired(permission string) ghttp.HandlerFunc {
 	return func(r *ghttp.Request) {
-		ctx := NewGFContext(r)
-		saCtx := core.NewContext(ctx, p.manager)
-
-		if err := saCtx.CheckLogin(); err != nil {
-			writeErrorResponse(r, err)
+		rc := NewGFContext(r)
+		d := httpx.RequirePermission(rc, p.manager, permission)
+		if !d.Allow {
+			writeDecision(r, d)
 			return
 		}
-		if !saCtx.HasPermission(permission) {
-			writeErrorResponse(r, core.NewPermissionDeniedError(permission))
-			return
-		}
-		r.SetCtxVar("satoken", saCtx)
+		r.SetCtx(stputil.NewContext(r.Context(), d.LoginID))
+		r.SetCtxVar("satoken", core.NewContext(rc, p.manager))
 		r.Middleware.Next()
 	}
-
 }
 
-// RoleRequired role validation middleware | 角色验证中间件
+// RoleRequired requires a role | 角色验证中间件
 func (p *Plugin) RoleRequired(role string) ghttp.HandlerFunc {
 	return func(r *ghttp.Request) {
-		ctx := NewGFContext(r)
-		saCtx := core.NewContext(ctx, p.manager)
-
-		if err := saCtx.CheckLogin(); err != nil {
-			writeErrorResponse(r, err)
+		rc := NewGFContext(r)
+		d := httpx.RequireRole(rc, p.manager, role)
+		if !d.Allow {
+			writeDecision(r, d)
 			return
 		}
-
-		if !saCtx.HasRole(role) {
-			writeErrorResponse(r, core.NewRoleDeniedError(role))
-			return
-		}
-
-		r.SetCtxVar("satoken", saCtx)
+		r.SetCtx(stputil.NewContext(r.Context(), d.LoginID))
+		r.SetCtxVar("satoken", core.NewContext(rc, p.manager))
 		r.Middleware.Next()
 	}
 }
@@ -150,11 +131,6 @@ func (p *Plugin) HandlerAuthMiddleware(authFailedFunc ...func(r *ghttp.Request))
 // HandlerPermissionRequiredMiddleware — Permission check middleware | 权限校验中间件
 func (p *Plugin) HandlerPermissionRequiredMiddleware(middlewareType MiddlewareType, permissions []string, permFailedFunc ...func(r *ghttp.Request)) ghttp.HandlerFunc {
 	return func(r *ghttp.Request) {
-		if len(permissions) == 0 { // Skip if no permission required | 无需权限则跳过
-			r.Middleware.Next()
-			return
-		}
-
 		ctx := NewGFContext(r)
 		saCtx := core.NewContext(ctx, p.manager)
 		loginID, err := saCtx.GetLoginID()
@@ -167,12 +143,19 @@ func (p *Plugin) HandlerPermissionRequiredMiddleware(middlewareType MiddlewareTy
 			return
 		}
 
+		// No permission listed still means a signed-in caller is required.
+		// 未列出权限时仍要求调用方已登录。
+		if len(permissions) == 0 {
+			r.Middleware.Next()
+			return
+		}
+
 		var hasPerm bool
 		switch middlewareType {
 		case MiddlewareTypeOr:
-			hasPerm = saCtx.GetManager().HasPermissionsOr(loginID, permissions) // OR check | 任一权限满足即可
+			hasPerm = saCtx.GetManager().HasPermissionsOr(r.Context(), loginID, permissions) // OR check | 任一权限满足即可
 		case MiddlewareTypeAnd:
-			hasPerm = saCtx.GetManager().HasPermissionsAnd(loginID, permissions) // AND check | 所有权限都需满足
+			hasPerm = saCtx.GetManager().HasPermissionsAnd(r.Context(), loginID, permissions) // AND check | 所有权限都需满足
 		default:
 			hasPerm = false
 		}
@@ -193,11 +176,6 @@ func (p *Plugin) HandlerPermissionRequiredMiddleware(middlewareType MiddlewareTy
 // HandlerRoleRequiredMiddleware — Role check middleware | 角色校验中间件
 func (p *Plugin) HandlerRoleRequiredMiddleware(middlewareType MiddlewareType, roles []string, roleFailedFunc ...func(r *ghttp.Request)) ghttp.HandlerFunc {
 	return func(r *ghttp.Request) {
-		if len(roles) == 0 { // Skip if no role required | 无需角色则跳过
-			r.Middleware.Next()
-			return
-		}
-
 		ctx := NewGFContext(r)
 		saCtx := core.NewContext(ctx, p.manager)
 		loginID, err := saCtx.GetLoginID()
@@ -210,12 +188,19 @@ func (p *Plugin) HandlerRoleRequiredMiddleware(middlewareType MiddlewareType, ro
 			return
 		}
 
+		// No role listed still means a signed-in caller is required.
+		// 未列出角色时仍要求调用方已登录。
+		if len(roles) == 0 {
+			r.Middleware.Next()
+			return
+		}
+
 		var hasRole bool
 		switch middlewareType {
 		case MiddlewareTypeOr:
-			hasRole = saCtx.GetManager().HasRolesOr(loginID, roles) // OR mode | 任一角色满足即可
+			hasRole = saCtx.GetManager().HasRolesOr(r.Context(), loginID, roles) // OR mode | 任一角色满足即可
 		case MiddlewareTypeAnd:
-			hasRole = saCtx.GetManager().HasRolesAnd(loginID, roles) // AND mode | 所有角色都需满足
+			hasRole = saCtx.GetManager().HasRolesAnd(r.Context(), loginID, roles) // AND mode | 所有角色都需满足
 		default:
 			hasRole = false
 		}
@@ -233,35 +218,6 @@ func (p *Plugin) HandlerRoleRequiredMiddleware(middlewareType MiddlewareType, ro
 	}
 }
 
-// LoginHandler 登录处理器
-func (p *Plugin) LoginHandler(r *ghttp.Request) {
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		Device   string `json:"device"`
-	}
-
-	if err := r.Parse(&req); err != nil {
-		writeErrorResponse(r, core.NewError(core.CodeBadRequest, "invalid request parameters", err))
-		return
-	}
-
-	device := req.Device
-	if device == "" {
-		device = "default"
-	}
-
-	token, err := p.manager.Login(req.Username, device)
-	if err != nil {
-		writeErrorResponse(r, core.NewError(core.CodeServerError, "login failed", err))
-		return
-	}
-
-	writeSuccessResponse(r, g.Map{
-		"token": token,
-	})
-}
-
 // UserInfoHandler user info handler example | 获取用户信息处理器示例
 func (p *Plugin) UserInfoHandler(r *ghttp.Request) {
 	ctx := NewGFContext(r)
@@ -274,8 +230,8 @@ func (p *Plugin) UserInfoHandler(r *ghttp.Request) {
 	}
 
 	// Get user permissions and roles | 获取用户权限和角色
-	permissions, _ := p.manager.GetPermissions(loginID)
-	roles, _ := p.manager.GetRoles(loginID)
+	permissions, _ := p.manager.GetPermissions(r.Context(), loginID)
+	roles, _ := p.manager.GetRoles(r.Context(), loginID)
 
 	writeSuccessResponse(r, g.Map{
 		"loginId":     loginID,
@@ -304,55 +260,21 @@ func GetSaToken(r *ghttp.Request) (*core.SaTokenContext, bool) {
 
 // ============ Error Handling Helpers | 错误处理辅助函数 ============
 
-// writeErrorResponse writes a standardized error response | 写入标准化的错误响应
+// writeErrorResponse writes the refusal that matches err | 按 err 写出对应的拒绝响应
 func writeErrorResponse(r *ghttp.Request, err error) {
-	var saErr *core.SaTokenError
-	var code int
-	var message string
-	var httpStatus int
+	writeDecision(r, httpx.Deny(err))
+}
 
-	// Check if it's a SaTokenError | 检查是否为SaTokenError
-	if errors.As(err, &saErr) {
-		code = saErr.Code
-		message = saErr.Message
-		httpStatus = getHTTPStatusFromCode(code)
-	} else {
-		// Handle standard errors | 处理标准错误
-		code = core.CodeServerError
-		message = err.Error()
-		httpStatus = http.StatusInternalServerError
-	}
-
-	r.Response.WriteStatusExit(httpStatus, g.Map{
-		"code":    code,
-		"message": message,
-		"error":   err.Error(),
-	})
+// writeDecision writes a refusal | 写出拒绝响应
+func writeDecision(r *ghttp.Request, d httpx.Decision) {
+	r.Response.WriteStatusExit(d.Status, g.Map{"code": d.Code, "message": d.Message, "error": d.Detail})
 }
 
 // writeSuccessResponse writes a standardized success response | 写入标准化的成功响应
-func writeSuccessResponse(r *ghttp.Request, data interface{}) {
+func writeSuccessResponse(r *ghttp.Request, data any) {
 	r.Response.WriteStatusExit(http.StatusOK, g.Map{
 		"code":    core.CodeSuccess,
 		"message": "success",
 		"data":    data,
 	})
-}
-
-// getHTTPStatusFromCode converts Sa-Token error code to HTTP status | 将Sa-Token错误码转换为HTTP状态码
-func getHTTPStatusFromCode(code int) int {
-	switch code {
-	case core.CodeNotLogin:
-		return http.StatusUnauthorized
-	case core.CodePermissionDenied:
-		return http.StatusForbidden
-	case core.CodeBadRequest:
-		return http.StatusBadRequest
-	case core.CodeNotFound:
-		return http.StatusNotFound
-	case core.CodeServerError:
-		return http.StatusInternalServerError
-	default:
-		return http.StatusInternalServerError
-	}
 }

@@ -6,12 +6,13 @@ import (
 	"testing"
 
 	ginfw "github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+
 	"github.com/sa-tokens/sa-token-go/core"
 	"github.com/sa-tokens/sa-token-go/core/config"
 	"github.com/sa-tokens/sa-token-go/core/manager"
 	"github.com/sa-tokens/sa-token-go/storage/memory"
 	"github.com/sa-tokens/sa-token-go/stputil"
-	"github.com/stretchr/testify/assert"
 )
 
 // setupTestRouter 创建测试路由器和初始化 sa-token
@@ -41,20 +42,20 @@ func setupTestRouter() *ginfw.Engine {
 }
 
 // mockLogin 模拟用户登录并返回 token
-func mockLogin(loginID interface{}) string {
+func mockLogin(loginID string) string {
 	token, _ := stputil.Login(loginID)
 	return token
 }
 
 // mockLoginWithRole 模拟用户登录并设置角色
-func mockLoginWithRole(loginID interface{}, roles []string) string {
+func mockLoginWithRole(loginID string, roles []string) string {
 	token, _ := stputil.Login(loginID)
 	stputil.SetRoles(loginID, roles)
 	return token
 }
 
 // mockLoginWithPermission 模拟用户登录并设置权限
-func mockLoginWithPermission(loginID interface{}, permissions []string) string {
+func mockLoginWithPermission(loginID string, permissions []string) string {
 	token, _ := stputil.Login(loginID)
 	stputil.SetPermissions(loginID, permissions)
 	return token
@@ -483,14 +484,14 @@ func TestAnnotationValidate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := tt.annotation.Validate()
+			result := tt.annotation.Validate() == nil
 			assert.Equal(t, tt.valid, result)
 		})
 	}
 }
 
 // mockLoginWithRoleAndPerm 同时设置角色与权限，用于组合鉴权
-func mockLoginWithRoleAndPerm(loginID interface{}, roles, perms []string) string {
+func mockLoginWithRoleAndPerm(loginID string, roles, perms []string) string {
 	token, _ := stputil.Login(loginID)
 	if len(roles) > 0 {
 		_ = stputil.SetRoles(loginID, roles)
@@ -586,21 +587,21 @@ func TestMiddleware_CombineAnd_MatchesGetHandler(t *testing.T) {
 }
 
 func TestValidate_CombineAndIndependent(t *testing.T) {
-	assert.True(t, (&Annotation{
+	assert.NoError(t, (&Annotation{
 		CheckPermission:            []string{"a"},
 		CheckRole:                  []string{"r"},
 		PermissionAndRoleOperation: core.PermissionAndRoleOperationAND,
 	}).Validate())
-	assert.False(t, (&Annotation{
+	assert.Error(t, (&Annotation{
 		CheckPermission:            []string{"a"},
 		PermissionAndRoleOperation: core.PermissionAndRoleOperationAND,
 	}).Validate())
 	// 独立模式允许同时配置 perm+role（对齐文档自定义注解）
-	assert.True(t, (&Annotation{
+	assert.NoError(t, (&Annotation{
 		CheckPermission: []string{"a"},
 		CheckRole:       []string{"r"},
 	}).Validate())
-	assert.False(t, (&Annotation{
+	assert.Error(t, (&Annotation{
 		PermissionAndRoleOperation: core.PermissionAndRoleOperation("XOR"),
 		CheckPermission:            []string{"a"},
 		CheckRole:                  []string{"r"},
@@ -612,5 +613,5 @@ func TestParseTag_ModeAND(t *testing.T) {
 	assert.Equal(t, core.PermissionAndRoleOperationAND, ann.PermissionAndRoleOperation)
 	assert.Equal(t, []string{"user.read", "user.write"}, ann.CheckPermission)
 	assert.Equal(t, []string{"Admin"}, ann.CheckRole)
-	assert.True(t, ann.Validate())
+	assert.NoError(t, ann.Validate())
 }

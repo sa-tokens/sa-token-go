@@ -9,21 +9,24 @@ on:
 permissions:
   contents: read
 
+# Actions are pinned by commit SHA: a moved tag must not change what runs.
+# Action 按提交 SHA 固定：tag 被移动时不得改变实际执行的代码。
+
 jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: "1.26"
 
       # Pinned so that a new linter release cannot break CI on an unrelated change.
       # 固定版本，避免 linter 发新版时让无关的改动挂掉 CI。
       - name: Install golangci-lint
-        run: go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 
       - name: Run golangci-lint
         run: |
@@ -41,6 +44,18 @@ jobs:
             echo "$unformatted"
             echo ""
             echo "Run 'gofmt -w .' to fix."
+            exit 1
+          fi
+
+      # Generated delegations must match core/manager.
+      # 生成的转发代码必须与 core/manager 一致。
+      - name: Check generated code
+        run: |
+          (cd stputil && go generate ./...)
+          status=$(git status --porcelain)
+          if [ -n "$status" ]; then
+            echo "Run 'go generate ./...' in stputil and commit the result:"
+            echo "$status"
             exit 1
           fi
 
@@ -78,9 +93,9 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: ${{ matrix.go }}
 
@@ -95,9 +110,9 @@ jobs:
     name: Build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: "1.26"
 
@@ -112,7 +127,7 @@ jobs:
     name: Minimum Go version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # A dependency update can silently raise the go directive and drop support
       # for the declared minimum. Library modules must stay on go 1.26.0.
@@ -140,14 +155,14 @@ jobs:
     # are compatible. All reachable vulnerabilities must be absent.
     # 阻断：最低版本已提到 Go 1.26，x/net 和 otel 的漏洞修复已兼容，不再豁免。
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: stable
 
       - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
       - name: Run govulncheck
         run: |
@@ -156,3 +171,27 @@ jobs:
             echo "=== govulncheck $dir ==="
             (cd "$dir" && govulncheck ./...) || exit 1
           done
+
+  gosec:
+    name: Static security analysis
+    runs-on: ubuntu-latest
+    # Report only until the existing findings have been triaged.
+    # 现有告警清理完之前只报告、不阻断。
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: stable
+
+      - name: Run gosec
+        run: |
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.31.0
+          status=0
+          for dir in $(go work edit -json | python3 -c "import sys,json; [print(m['DiskPath']) for m in json.load(sys.stdin).get('Use',[])]"); do
+            case "$dir" in ./examples*|./demo*) continue ;; esac
+            echo "=== gosec $dir ==="
+            (cd "$dir" && gosec -quiet ./...) || status=1
+          done
+          exit $status

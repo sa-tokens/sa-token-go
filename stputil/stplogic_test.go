@@ -234,12 +234,12 @@ func TestStpLogic_RefreshTokenFlow(t *testing.T) {
 	assert.True(t, logic.IsLogin(tokenInfo.AccessToken))
 
 	refreshed, err := logic.RefreshAccessToken(tokenInfo.RefreshToken)
-	if err == nil {
-		require.NotEmpty(t, refreshed.AccessToken)
-		assert.True(t, logic.IsLogin(refreshed.AccessToken))
-	} else {
-		assert.ErrorIs(t, err, security.ErrInvalidRefreshData)
-	}
+	require.NoError(t, err)
+	require.NotEmpty(t, refreshed.AccessToken)
+	// The new access token is signed in and replaces the old one.
+	// 新访问令牌已登录并取代旧令牌。
+	assert.True(t, logic.IsLogin(refreshed.AccessToken))
+	assert.False(t, logic.IsLogin(tokenInfo.AccessToken))
 
 	require.NoError(t, logic.RevokeRefreshToken(tokenInfo.RefreshToken))
 	_, err = logic.RefreshAccessToken(tokenInfo.RefreshToken)

@@ -1,27 +1,29 @@
 package oauth2
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/sa-tokens/sa-token-go/core/adapter"
 	"github.com/sa-tokens/sa-token-go/core/errs"
+	"github.com/sa-tokens/sa-token-go/core/store"
+	"github.com/sa-tokens/sa-token-go/core/utils"
 )
 
 // OAuth2Template protocol helpers | OAuth2 模板（授权码等协议步骤）
 type OAuth2Template struct {
-	storage   adapter.Storage
-	keyPrefix string
-	loader    DataLoader
-	generator DataGenerator
+	store  *store.Store // adds the key prefix | 负责添加键前缀
+	loader DataLoader
 }
 
 // NewOAuth2Template constructs a template | 构造模板
 func NewOAuth2Template(storage adapter.Storage, keyPrefix string, loader DataLoader) *OAuth2Template {
 	return &OAuth2Template{
-		storage:   storage,
-		keyPrefix: keyPrefix,
-		loader:    loader,
+		store:  store.New(storage, keyPrefix),
+		loader: loader,
 	}
 }
 
@@ -56,7 +58,10 @@ func (t *OAuth2Template) CheckRedirectURI(clientID, rawURL string) error {
 	if err != nil {
 		return err
 	}
-	if !matchAllowURL(cm.AllowRedirectURIs, u) {
+	// Each entry follows utils.MatchRedirectURL | 每一项按 utils.MatchRedirectURL 匹配
+	if !slices.ContainsFunc(cm.AllowRedirectURIs, func(pattern string) bool {
+		return utils.MatchRedirectURL(pattern, rawURL)
+	}) {
 		return fmt.Errorf("%w: redirect_uri=%s", errs.ErrOAuth2IllegalRedirectURI, rawURL)
 	}
 	return nil
@@ -82,7 +87,7 @@ func (t *OAuth2Template) CheckClientCredential(clientID, clientSecret string) er
 	if err != nil {
 		return err
 	}
-	if cm.ClientSecret != "" && cm.ClientSecret != clientSecret {
+	if !secretMatches(cm.Public, cm.ClientSecret, clientSecret) {
 		return errs.ErrOAuth2InvalidClientSecret
 	}
 	return nil
@@ -94,13 +99,16 @@ func (t *OAuth2Template) CheckGrantType(clientID, grantType string) error {
 	if err != nil {
 		return err
 	}
+	// A public client proves nothing, so it cannot act on its own behalf.
+	// 公开客户端无法证明身份，不能以自身名义取令牌。
+	if cm.Public && grantType == "client_credentials" {
+		return fmt.Errorf("%w: client_id=%s grant_type=%s", errs.ErrOAuth2GrantTypeNotAllowed, clientID, grantType)
+	}
 	if len(cm.GrantTypes) == 0 {
 		return nil
 	}
-	for _, gt := range cm.GrantTypes {
-		if gt == grantType {
-			return nil
-		}
+	if slices.Contains(cm.GrantTypes, grantType) {
+		return nil
 	}
 	return fmt.Errorf("%w: client_id=%s grant_type=%s", errs.ErrOAuth2GrantTypeNotAllowed, clientID, grantType)
 }
@@ -116,20 +124,19 @@ func (t *OAuth2Template) LowerScopes() []string {
 }
 
 func (t *OAuth2Template) grantStorageKey(loginID, clientID string) string {
-	return t.keyPrefix + "oauth2:grantScope:" + clientID + ":" + loginID
+	return layout.OAuth2Grant(loginID, clientID)
 }
 
 // IsGrantScope reports whether scopes were already granted | 是否已授权 scope
-func (t *OAuth2Template) IsGrantScope(loginID, clientID string, scopes []string) bool {
-	if loginID == "" || len(scopes) == 0 {
-		return true
-	}
-	v, err := t.storage.Get(t.grantStorageKey(loginID, clientID))
-	if err != nil || v == nil {
+func (t *OAuth2Template) IsGrantScope(ctx context.Context, loginID, clientID string, scopes []string) bool {
+	if loginID == "" {
 		return false
 	}
-	saved, _ := v.(string)
-	if saved == "" {
+	if len(scopes) == 0 {
+		return true
+	}
+	saved, err := t.store.Get(ctx, t.grantStorageKey(loginID, clientID))
+	if err != nil || saved == "" {
 		return false
 	}
 	existing := strings.Split(saved, ",")
@@ -142,18 +149,18 @@ func (t *OAuth2Template) IsGrantScope(loginID, clientID string, scopes []string)
 }
 
 // SaveGrantScope persists granted scopes | 保存已授权 scope
-func (t *OAuth2Template) SaveGrantScope(loginID, clientID string, scopes []string) error {
+func (t *OAuth2Template) SaveGrantScope(ctx context.Context, loginID, clientID string, scopes []string) error {
 	key := t.grantStorageKey(loginID, clientID)
-	prev := ""
-	if v, err := t.storage.Get(key); err == nil && v != nil {
-		if s, ok := v.(string); ok {
-			prev = s
-		}
+	// Writing over an unreadable grant would drop the scopes granted earlier.
+	// 读不到就覆盖会丢掉之前授予的 scope。
+	prev, err := t.store.Get(ctx, key)
+	if err != nil && !errors.Is(err, adapter.ErrNotFound) {
+		return err
 	}
 	merged := scopes
 	if prev != "" {
-		parts := strings.Split(prev, ",")
-		for _, p := range parts {
+		parts := strings.SplitSeq(prev, ",")
+		for p := range parts {
 			p = strings.TrimSpace(p)
 			if p == "" || containsStr(merged, p) {
 				continue
@@ -162,11 +169,11 @@ func (t *OAuth2Template) SaveGrantScope(loginID, clientID string, scopes []strin
 		}
 	}
 	val := strings.Join(merged, ",")
-	return t.storage.Set(key, val, 0)
+	return t.store.Set(ctx, key, val, 0)
 }
 
 // IsNeedCarefulConfirm decides whether consent UI is required | 是否需要确认授权
-func (t *OAuth2Template) IsNeedCarefulConfirm(loginID, clientID string, scopes []string) bool {
+func (t *OAuth2Template) IsNeedCarefulConfirm(ctx context.Context, loginID, clientID string, scopes []string) bool {
 	if len(scopes) == 0 {
 		return false
 	}
@@ -177,5 +184,5 @@ func (t *OAuth2Template) IsNeedCarefulConfirm(loginID, clientID string, scopes [
 	if len(scopes) == 0 {
 		return false
 	}
-	return !t.IsGrantScope(loginID, clientID, scopes)
+	return !t.IsGrantScope(ctx, loginID, clientID, scopes)
 }

@@ -49,16 +49,16 @@ func TestRenewPoolManager_Submit(t *testing.T) {
 	require.NoError(t, err)
 	defer mgr.Stop()
 
-	var count int32
-	for i := 0; i < 10; i++ {
+	var count atomic.Int32
+	for range 10 {
 		err := mgr.Submit(func() {
-			atomic.AddInt32(&count, 1)
+			count.Add(1)
 		})
 		assert.NoError(t, err)
 	}
 
 	time.Sleep(200 * time.Millisecond)
-	assert.Equal(t, int32(10), atomic.LoadInt32(&count))
+	assert.Equal(t, int32(10), count.Load())
 }
 
 func TestRenewPoolManager_Stats(t *testing.T) {

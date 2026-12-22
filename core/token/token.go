@@ -4,7 +4,9 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"github.com/sa-tokens/sa-token-go/core/errs"
 	"math/big"
 	"time"
 
@@ -16,8 +18,7 @@ import (
 
 // Constants for token generation | Token生成常量
 const (
-	DefaultJWTSecret    = "default-secret-key" // Should be overridden in production | 生产环境应覆盖
-	TikTokenLength      = 11                   // TikTok-style short ID length | Tik风格短ID长度
+	TikTokenLength      = 11 // TikTok-style short ID length | Tik风格短ID长度
 	TikCharset          = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 	HashRandomBytesLen  = 16 // Random bytes length for hash token | 哈希Token的随机字节长度
 	TimestampRandomLen  = 8  // Random bytes length for timestamp token | 时间戳Token的随机字节长度
@@ -26,8 +27,8 @@ const (
 
 // Error variables | 错误变量
 var (
-	ErrInvalidToken            = fmt.Errorf("invalid token")
-	ErrUnexpectedSigningMethod = fmt.Errorf("unexpected signing method")
+	ErrInvalidToken            = errs.ErrJWTInvalid
+	ErrUnexpectedSigningMethod = errs.ErrUnexpectedSigningMethod
 )
 
 // Generator Token generator | Token生成器
@@ -49,8 +50,17 @@ func NewGenerator(cfg *config.Config) *Generator {
 
 // Generate Generates token based on configured style | 根据配置的风格生成Token
 func (g *Generator) Generate(loginID string, device string) (string, error) {
+	return g.GenerateWithTTL(loginID, device, time.Duration(g.config.Timeout)*time.Second)
+}
+
+// GenerateWithTTL is Generate for a token that lives for ttl instead of the
+// configured Timeout; ttl <= 0 means it does not expire. Only a JWT carries the
+// lifetime, as its exp claim.
+// GenerateWithTTL 与 Generate 相同，但 Token 的有效期是 ttl 而非配置的 Timeout；
+// ttl <= 0 表示永不过期。只有 JWT 会携带有效期（exp 声明）。
+func (g *Generator) GenerateWithTTL(loginID string, device string, ttl time.Duration) (string, error) {
 	if loginID == "" {
-		return "", fmt.Errorf("loginID cannot be empty")
+		return "", errors.New("loginID cannot be empty")
 	}
 
 	switch g.config.TokenStyle {
@@ -65,7 +75,7 @@ func (g *Generator) Generate(loginID string, device string) (string, error) {
 	case config.TokenStyleRandom128:
 		return g.generateSimple(128)
 	case config.TokenStyleJWT:
-		return g.generateJWT(loginID, device)
+		return g.generateJWT(loginID, device, ttl)
 	case config.TokenStyleHash:
 		return g.generateHash(loginID, device)
 	case config.TokenStyleTimestamp:
@@ -96,27 +106,38 @@ func (g *Generator) generateSimple(length int) (string, error) {
 
 	token := utils.RandomString(length)
 	if token == "" {
-		return "", fmt.Errorf("failed to generate random string")
+		return "", errors.New("failed to generate random string")
 	}
 	return token, nil
 }
 
 // generateJWT Generates JWT token | 生成JWT Token
-func (g *Generator) generateJWT(loginID string, device string) (string, error) {
+func (g *Generator) generateJWT(loginID string, device string, ttl time.Duration) (string, error) {
+	// iat has second precision, so without jti two tokens of one second would be
+	// the same string.
+	// iat 只精确到秒，没有 jti 时同一秒内的两个 Token 会是同一个字符串。
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return "", fmt.Errorf("failed to generate JWT id: %w", err)
+	}
 	now := time.Now()
 	claims := jwt.MapClaims{
 		"loginId": loginID,
 		"device":  device,
 		"iat":     now.Unix(),
+		"jti":     id.String(),
 	}
 
-	// Add expiration if timeout is configured | 如果配置了超时时间则添加过期时间
-	if g.config.Timeout > 0 {
-		claims["exp"] = now.Add(time.Duration(g.config.Timeout) * time.Second).Unix()
+	// Without exp the token never expires | 没有 exp 的 Token 永不过期
+	if ttl > 0 {
+		claims["exp"] = now.Add(ttl).Unix()
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	secretKey := g.getJWTSecret()
+	secretKey, err := g.getJWTSecret()
+	if err != nil {
+		return "", err
+	}
 
 	signedToken, err := token.SignedString([]byte(secretKey))
 	if err != nil {
@@ -126,12 +147,14 @@ func (g *Generator) generateJWT(loginID string, device string) (string, error) {
 	return signedToken, nil
 }
 
-// getJWTSecret Gets JWT secret key with fallback | 获取JWT密钥（带默认值）
-func (g *Generator) getJWTSecret() string {
-	if g.config.JwtSecretKey != "" {
-		return g.config.JwtSecretKey
+// getJWTSecret returns the configured signing key. There is no default: a key
+// that everybody knows would make every claim forgeable.
+// getJWTSecret 返回配置的签名密钥。没有默认值：人人可知的密钥会让任何声明都能被伪造。
+func (g *Generator) getJWTSecret() (string, error) {
+	if len(g.config.JwtSecretKey) < config.MinJwtSecretLength {
+		return "", fmt.Errorf("%w: JwtSecretKey must be at least %d bytes", errs.ErrInvalidConfig, config.MinJwtSecretLength)
 	}
-	return DefaultJWTSecret
+	return g.config.JwtSecretKey, nil
 }
 
 // ============ JWT Helper Methods | JWT辅助方法 ============
@@ -139,10 +162,13 @@ func (g *Generator) getJWTSecret() string {
 // ParseJWT Parses JWT token and returns claims | 解析JWT Token并返回声明
 func (g *Generator) ParseJWT(tokenStr string) (jwt.MapClaims, error) {
 	if tokenStr == "" {
-		return nil, fmt.Errorf("token string cannot be empty")
+		return nil, errors.New("token string cannot be empty")
 	}
 
-	secretKey := g.getJWTSecret()
+	secretKey, err := g.getJWTSecret()
+	if err != nil {
+		return nil, err
+	}
 
 	token, err := jwt.Parse(tokenStr, func(token *jwt.Token) (any, error) {
 		// Verify signing method | 验证签名方法
@@ -178,7 +204,7 @@ func (g *Generator) GetLoginIDFromJWT(tokenStr string) (string, error) {
 
 	loginID, ok := claims["loginId"].(string)
 	if !ok {
-		return "", fmt.Errorf("loginId not found in token claims")
+		return "", errors.New("loginId not found in token claims")
 	}
 
 	return loginID, nil

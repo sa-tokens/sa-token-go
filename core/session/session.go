@@ -1,34 +1,42 @@
 package session
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
 	"github.com/sa-tokens/sa-token-go/core/adapter"
+	"github.com/sa-tokens/sa-token-go/core/errs"
+	"github.com/sa-tokens/sa-token-go/core/internal/keys"
+	"github.com/sa-tokens/sa-token-go/core/store"
 )
+
+// layout builds keys without a prefix; the store adds it.
+// layout 生成不带前缀的键，前缀由 store 添加。
+var layout keys.Builder
 
 // Error variables (session cannot import root core: import cycle via core/satoken → manager → session)
 // 错误变量（session 不能导入根 core：core/satoken → manager → session 会循环依赖）
 var (
-	ErrSessionNotFound    = fmt.Errorf("session not found: the session may have expired or been deleted")
-	ErrInvalidSessionData = fmt.Errorf("invalid session data: stored payload is malformed")
+	ErrSessionNotFound    = errs.ErrSessionNotFound
+	ErrInvalidSessionData = errs.ErrInvalidSessionData
 )
 
 // Session stores user data for Account-Session, Token-Session, or Custom-Session | 会话对象
 type Session struct {
-	ID         string          `json:"id"`
-	Type       string          `json:"type,omitempty"`
-	LoginType  string          `json:"loginType,omitempty"`
-	LoginID    string          `json:"loginId,omitempty"`
-	Token      string          `json:"token,omitempty"`
-	CreateTime int64           `json:"createTime"`
-	Data       map[string]any  `json:"data"`
-	mu         sync.RWMutex    `json:"-"`
-	storage    adapter.Storage `json:"-"`
-	prefix     string          `json:"-"`
-	keyPrefix  string          `json:"-"` // not persisted; derived on load | 存储前缀（不落库，加载时推导）
+	ID         string         `json:"id"`
+	Type       string         `json:"type,omitempty"`
+	LoginType  string         `json:"loginType,omitempty"`
+	LoginID    string         `json:"loginId,omitempty"`
+	Token      string         `json:"token,omitempty"`
+	CreateTime int64          `json:"createTime"`
+	Data       map[string]any `json:"data"`
+	mu         sync.RWMutex   `json:"-"`
+	store      *store.Store   `json:"-"` // adds the key prefix | 负责添加键前缀
+	keyPrefix  string         `json:"-"` // not persisted; derived on load | 存储前缀（不落库，加载时推导）
 }
 
 // NewSession creates an Account-Session keyed by loginId | 创建账号会话
@@ -39,8 +47,7 @@ func NewSession(id string, storage adapter.Storage, prefix string) *Session {
 		LoginID:    id,
 		CreateTime: time.Now().Unix(),
 		Data:       make(map[string]any),
-		storage:    storage,
-		prefix:     prefix,
+		store:      store.New(storage, prefix),
 		keyPrefix:  AccountSessionKeyPrefix,
 	}
 }
@@ -57,8 +64,7 @@ func NewTokenSession(tokenValue string, storage adapter.Storage, prefix, loginTy
 		Token:      tokenValue,
 		CreateTime: time.Now().Unix(),
 		Data:       make(map[string]any),
-		storage:    storage,
-		prefix:     prefix,
+		store:      store.New(storage, prefix),
 		keyPrefix:  TokenSessionKeyPrefix,
 	}
 }
@@ -75,8 +81,7 @@ func NewAnonTokenSession(tokenValue string, storage adapter.Storage, prefix, log
 		Token:      tokenValue,
 		CreateTime: time.Now().Unix(),
 		Data:       make(map[string]any),
-		storage:    storage,
-		prefix:     prefix,
+		store:      store.New(storage, prefix),
 		keyPrefix:  TokenSessionKeyPrefix,
 	}
 }
@@ -97,34 +102,30 @@ func (s *Session) normalizeMeta() {
 }
 
 // Persist saves the session with optional TTL | 持久化会话
-func (s *Session) Persist(ttl time.Duration) error {
+func (s *Session) Persist(ctx context.Context, ttl time.Duration) error {
 	if ttl > 0 {
-		return s.saveWithTTL(ttl)
+		return s.saveWithTTL(ctx, ttl)
 	}
-	return s.save()
+	return s.save(ctx)
 }
 
 // ============ Data Operations | 数据操作 ============
 
 // Set Sets value | 设置值
-func (s *Session) Set(key string, value any, ttl ...time.Duration) error {
+func (s *Session) Set(ctx context.Context, key string, value any, ttl ...time.Duration) error {
 	if key == "" {
-		return fmt.Errorf("key cannot be empty")
+		return errors.New("key cannot be empty")
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.Data[key] = value
-	if len(ttl) > 0 && ttl[0] > 0 {
-		return s.saveWithTTL(ttl[0])
-	}
-
-	return s.save()
+	return s.write(ctx, ttl)
 }
 
 // SetMulti sets multiple key-value pairs | 设置多个键值对
-func (s *Session) SetMulti(values map[string]any, ttl ...time.Duration) error {
+func (s *Session) SetMulti(ctx context.Context, values map[string]any, ttl ...time.Duration) error {
 	if len(values) == 0 {
 		return nil
 	}
@@ -134,16 +135,12 @@ func (s *Session) SetMulti(values map[string]any, ttl ...time.Duration) error {
 
 	for key, value := range values {
 		if key == "" {
-			return fmt.Errorf("key cannot be empty")
+			return errors.New("key cannot be empty")
 		}
 		s.Data[key] = value
 	}
 
-	if len(ttl) > 0 && ttl[0] > 0 {
-		return s.saveWithTTL(ttl[0])
-	}
-
-	return s.save()
+	return s.write(ctx, ttl)
 }
 
 // Get Gets value | 获取值
@@ -215,21 +212,21 @@ func (s *Session) Has(key string) bool {
 }
 
 // Delete 删除键
-func (s *Session) Delete(key string) error {
+func (s *Session) Delete(ctx context.Context, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	delete(s.Data, key)
-	return s.save()
+	return s.write(ctx, nil)
 }
 
 // Clear Clears all data | 清空所有数据
-func (s *Session) Clear() error {
+func (s *Session) Clear(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.Data = make(map[string]any)
-	return s.save()
+	return s.write(ctx, nil)
 }
 
 // Keys Gets all keys | 获取所有键
@@ -258,141 +255,110 @@ func (s *Session) IsEmpty() bool {
 }
 
 // Renew extends the session TTL without modifying content | 续期 Session 的 TTL，但不修改内容
-func (s *Session) Renew(ttl time.Duration) error {
+func (s *Session) Renew(ctx context.Context, ttl time.Duration) error {
 	if ttl <= 0 {
 		return nil // 不允许设置 0 TTL，避免误删
 	}
 
 	key := s.getStorageKey()
-	return s.storage.Expire(key, ttl)
+	return s.store.Expire(ctx, key, ttl)
 }
 
 // ============ Internal Methods | 内部方法 ============
 
+// write saves a change. An explicit ttl is applied, zero or less meaning no
+// expiry; without one the stored lifetime is kept.
+// write 保存修改。显式给出 ttl 时按其设置（小于等于 0 表示永不过期）；未给出时保留原有效期。
+func (s *Session) write(ctx context.Context, ttl []time.Duration) error {
+	if len(ttl) > 0 {
+		return s.saveWithTTL(ctx, max(ttl[0], 0))
+	}
+	data, err := json.Marshal(s)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidSessionData, err)
+	}
+	err = s.store.SetKeepTTL(ctx, s.getStorageKey(), string(data))
+	// Not stored yet | 尚未保存过
+	if errors.Is(err, adapter.ErrNotFound) {
+		return s.save(ctx)
+	}
+	return err
+}
+
 // save Saves session to storage | 保存到存储
-func (s *Session) save() error {
+func (s *Session) save(ctx context.Context) error {
 	data, err := json.Marshal(s)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidSessionData, err)
 	}
 
 	key := s.getStorageKey()
-	return s.storage.Set(key, string(data), 0)
+	return s.store.Set(ctx, key, string(data), 0)
 }
 
 // saveWithTTL saves session with TTL | 带 TTL 保存 Session
-func (s *Session) saveWithTTL(ttl time.Duration) error {
+func (s *Session) saveWithTTL(ctx context.Context, ttl time.Duration) error {
 	data, err := json.Marshal(s)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidSessionData, err)
 	}
 
 	key := s.getStorageKey()
-	return s.storage.Set(key, string(data), ttl)
+	return s.store.Set(ctx, key, string(data), ttl)
 }
 
 // getStorageKey Gets storage key for this session | 获取Session的存储键
 func (s *Session) getStorageKey() string {
 	s.normalizeMeta()
-	return s.prefix + s.keyPrefix + s.ID
+	return layout.Of(s.keyPrefix, s.ID)
 }
 
 // ============ Static Methods | 静态方法 ============
 
 // Load Loads session from storage | 从存储加载
-func Load(id string, storage adapter.Storage, prefix string) (*Session, error) {
-	if id == "" {
-		return nil, fmt.Errorf("session id cannot be empty")
-	}
-
-	key := prefix + AccountSessionKeyPrefix + id
-	data, err := storage.Get(key)
-	if err != nil && data != nil {
-		return nil, err
-	}
-	if data == nil {
-		return nil, ErrSessionNotFound
-	}
-
-	var (
-		raw     []byte
-		session Session
-	)
-
-	// Support both string and []byte | 同时兼容 string 和 []byte
-	switch v := data.(type) {
-	case string:
-		raw = []byte(v)
-
-	case []byte:
-		raw = v
-
-	default:
-		return nil, ErrInvalidSessionData
-	}
-
-	if err := json.Unmarshal(raw, &session); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidSessionData, err)
-	}
-
-	session.storage = storage
-	session.prefix = prefix
-	session.keyPrefix = AccountSessionKeyPrefix
-	session.normalizeMeta()
-	return &session, nil
+func Load(ctx context.Context, id string, storage adapter.Storage, prefix string) (*Session, error) {
+	return LoadWithKeyPrefix(ctx, id, storage, prefix, AccountSessionKeyPrefix)
 }
 
 // LoadWithKeyPrefix loads a session using an explicit storage namespace | 按前缀加载会话
-func LoadWithKeyPrefix(id string, storage adapter.Storage, prefix, keyPrefix string) (*Session, error) {
+func LoadWithKeyPrefix(ctx context.Context, id string, storage adapter.Storage, prefix, keyPrefix string) (*Session, error) {
 	if id == "" {
-		return nil, fmt.Errorf("session id cannot be empty")
+		return nil, errors.New("session id cannot be empty")
 	}
 	if keyPrefix == "" {
 		keyPrefix = AccountSessionKeyPrefix
 	}
 
-	key := prefix + keyPrefix + id
-	data, err := storage.Get(key)
-	if err != nil && data != nil {
-		return nil, err
-	}
-	if data == nil {
-		// Many backends (e.g. memory) return a typed "not found" error with nil data.
-		// Treat as missing session so callers can use errors.Is(ErrSessionNotFound).
-		// 常见存储在 key 不存在时返回 err+nil data，这里统一映射为 ErrSessionNotFound
-		return nil, ErrSessionNotFound
-	}
-
-	var (
-		raw     []byte
-		session Session
-	)
-
-	switch v := data.(type) {
-	case string:
-		raw = []byte(v)
-	case []byte:
-		raw = v
-	default:
+	st := store.New(storage, prefix)
+	raw, err := st.Get(ctx, layout.Of(keyPrefix, id))
+	if errors.Is(err, errs.ErrInvalidValueType) {
 		return nil, ErrInvalidSessionData
 	}
+	if errors.Is(err, adapter.ErrNotFound) {
+		return nil, ErrSessionNotFound
+	}
+	// An outage is not a missing session: callers must not overwrite it.
+	// 存储故障不等于会话不存在：调用方不得覆盖它。
+	if err != nil {
+		return nil, err
+	}
 
-	if err := json.Unmarshal(raw, &session); err != nil {
+	var session Session
+	if err := json.Unmarshal([]byte(raw), &session); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidSessionData, err)
 	}
 
-	session.storage = storage
-	session.prefix = prefix
+	session.store = st
 	session.keyPrefix = keyPrefix
 	session.normalizeMeta()
 	return &session, nil
 }
 
 // Destroy Destroys session | 销毁Session
-func (s *Session) Destroy() error {
+func (s *Session) Destroy(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	key := s.getStorageKey()
-	return s.storage.Delete(key)
+	return s.store.Delete(ctx, key)
 }

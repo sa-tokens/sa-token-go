@@ -46,10 +46,8 @@ func newCharManager(t *testing.T, mutate func(cfg *config.Config)) (*Manager, ad
 // storedString 读取 key，并要求存储的值是字符串。
 func storedString(t *testing.T, st adapter.Storage, key string) string {
 	t.Helper()
-	v, err := st.Get(key)
+	s, err := st.Get(t.Context(), key)
 	require.NoError(t, err, "Get(%q)", key)
-	s, ok := v.(string)
-	require.True(t, ok, "Get(%q) = %T, want string", key, v)
 	return s
 }
 
@@ -57,8 +55,11 @@ func storedString(t *testing.T, st adapter.Storage, key string) string {
 // sortedKeys 返回存储中的全部键（已排序）。
 func sortedKeys(t *testing.T, st adapter.Storage) []string {
 	t.Helper()
-	keys, err := st.Keys("*")
-	require.NoError(t, err)
+	var keys []string
+	for key, err := range st.Scan(t.Context(), "*") {
+		require.NoError(t, err)
+		keys = append(keys, key)
+	}
 	slices.Sort(keys)
 	return keys
 }
@@ -71,13 +72,14 @@ func sortedKeys(t *testing.T, st adapter.Storage) []string {
 func TestChar_StorageLayoutAfterLogin(t *testing.T) {
 	m, st := newCharManager(t, nil)
 
-	token, err := m.Login("1000")
+	token, err := m.Login(t.Context(), "1000")
 	require.NoError(t, err)
 	require.NotEmpty(t, token)
 
 	assert.Equal(t, []string{
 		"satoken:account:1000:default",
 		"satoken:session:1000",
+		"satoken:terminal:1000",
 		"satoken:token:" + token,
 	}, sortedKeys(t, st))
 
@@ -107,7 +109,7 @@ func TestChar_StorageLayoutAfterLogin(t *testing.T) {
 	// All three keys carry the configured timeout | 三个键的 TTL 都等于配置的超时时间
 	want := time.Duration(config.DefaultTimeout) * time.Second
 	for _, key := range sortedKeys(t, st) {
-		ttl, err := st.TTL(key)
+		ttl, err := st.TTL(t.Context(), key)
 		require.NoError(t, err)
 		assert.InDelta(t, want.Seconds(), ttl.Seconds(), 2, "TTL(%q)", key)
 	}
@@ -119,58 +121,58 @@ func TestChar_StorageLayoutAfterLogin(t *testing.T) {
 func TestChar_ReadsDataWrittenByV024(t *testing.T) {
 	m, st := newCharManager(t, nil)
 
-	require.NoError(t, st.Set("satoken:token:tok-live",
+	require.NoError(t, st.Set(t.Context(), "satoken:token:tok-live",
 		`{"loginId":"1000","device":"default","createTime":1797667139,"activeTime":1797667139}`, time.Hour))
-	require.NoError(t, st.Set("satoken:account:1000:default", "tok-live", time.Hour))
-	require.NoError(t, st.Set("satoken:session:1000",
+	require.NoError(t, st.Set(t.Context(), "satoken:account:1000:default", "tok-live", time.Hour))
+	require.NoError(t, st.Set(t.Context(), "satoken:session:1000",
 		`{"id":"1000","type":"Account-Session","loginId":"1000","createTime":1797667139,"data":{"device":"default","loginId":"1000","loginTime":1797667139,"permissions":["user:read","order:*"],"roles":["admin"]}}`,
 		time.Hour))
-	require.NoError(t, st.Set("satoken:token:tok-kicked", "KICK_OUT", time.Hour))
-	require.NoError(t, st.Set("satoken:token:tok-replaced", "BE_REPLACED", time.Hour))
-	require.NoError(t, st.Set("satoken:disable:2000", "1", time.Hour))
+	require.NoError(t, st.Set(t.Context(), "satoken:token:tok-kicked", "KICK_OUT", time.Hour))
+	require.NoError(t, st.Set(t.Context(), "satoken:token:tok-replaced", "BE_REPLACED", time.Hour))
+	require.NoError(t, st.Set(t.Context(), "satoken:disable:2000", "1", time.Hour))
 
-	assert.True(t, m.IsLogin("tok-live"))
-	loginID, err := m.GetLoginID("tok-live")
+	assert.True(t, m.IsLogin(t.Context(), "tok-live"))
+	loginID, err := m.GetLoginID(t.Context(), "tok-live")
 	require.NoError(t, err)
 	assert.Equal(t, "1000", loginID)
 
-	got, err := m.GetTokenValue("1000")
+	got, err := m.GetTokenValue(t.Context(), "1000")
 	require.NoError(t, err)
 	assert.Equal(t, "tok-live", got)
 
-	assert.True(t, m.HasPermission("1000", "user:read"))
-	assert.True(t, m.HasPermission("1000", "order:delete"), "order:* must cover order:delete")
-	assert.False(t, m.HasPermission("1000", "user:write"))
-	assert.True(t, m.HasRole("1000", "admin"))
+	assert.True(t, m.HasPermission(t.Context(), "1000", "user:read"))
+	assert.True(t, m.HasPermission(t.Context(), "1000", "order:delete"), "order:* must cover order:delete")
+	assert.False(t, m.HasPermission(t.Context(), "1000", "user:write"))
+	assert.True(t, m.HasRole(t.Context(), "1000", "admin"))
 
-	_, err = m.CheckLoginWithState("tok-kicked")
+	_, err = m.CheckLoginWithState(t.Context(), "tok-kicked")
 	assert.ErrorIs(t, err, errs.ErrKickedOut)
-	_, err = m.CheckLoginWithState("tok-replaced")
+	_, err = m.CheckLoginWithState(t.Context(), "tok-replaced")
 	assert.ErrorIs(t, err, errs.ErrTokenReplaced)
 
-	assert.True(t, m.IsDisable("2000"))
+	assert.True(t, m.IsDisable(t.Context(), "2000"))
 }
 
 func TestChar_LoginAndLookup(t *testing.T) {
 	m, _ := newCharManager(t, nil)
 
-	token, err := m.Login("1000")
+	token, err := m.Login(t.Context(), "1000")
 	require.NoError(t, err)
 
-	assert.True(t, m.IsLogin(token))
-	assert.NoError(t, m.CheckLogin(token))
+	assert.True(t, m.IsLogin(t.Context(), token))
+	assert.NoError(t, m.CheckLogin(t.Context(), token))
 
-	loginID, err := m.GetLoginID(token)
+	loginID, err := m.GetLoginID(t.Context(), token)
 	require.NoError(t, err)
 	assert.Equal(t, "1000", loginID)
 
-	info, err := m.GetTokenInfo(token)
+	info, err := m.GetTokenInfo(t.Context(), token)
 	require.NoError(t, err)
 	assert.Equal(t, "1000", info.LoginID)
 	assert.Equal(t, DefaultDevice, info.Device)
 
 	// An empty device argument means the default device | 设备参数为空串等同于默认设备
-	got, err := m.GetTokenValue("1000", "")
+	got, err := m.GetTokenValue(t.Context(), "1000", "")
 	require.NoError(t, err)
 	assert.Equal(t, token, got)
 }
@@ -179,15 +181,15 @@ func TestChar_UnknownAndEmptyToken(t *testing.T) {
 	m, _ := newCharManager(t, nil)
 
 	for _, token := range []string{"", "no-such-token"} {
-		assert.False(t, m.IsLogin(token), "IsLogin(%q)", token)
-		assert.ErrorIs(t, m.CheckLogin(token), errs.ErrNotLogin, "CheckLogin(%q)", token)
-		_, err := m.GetLoginID(token)
+		assert.False(t, m.IsLogin(t.Context(), token), "IsLogin(%q)", token)
+		assert.ErrorIs(t, m.CheckLogin(t.Context(), token), errs.ErrNotLogin, "CheckLogin(%q)", token)
+		_, err := m.GetLoginID(t.Context(), token)
 		assert.ErrorIs(t, err, errs.ErrNotLogin, "GetLoginID(%q)", token)
 	}
 
 	// CheckLoginWithState reports an empty token without an error.
 	// CheckLoginWithState 对空 Token 返回 false 且不带错误。
-	ok, err := m.CheckLoginWithState("")
+	ok, err := m.CheckLoginWithState(t.Context(), "")
 	assert.False(t, ok)
 	assert.NoError(t, err)
 }
@@ -196,9 +198,9 @@ func TestChar_ShareAndConcurrency(t *testing.T) {
 	t.Run("IsShare returns the existing token", func(t *testing.T) {
 		m, _ := newCharManager(t, nil) // defaults: IsConcurrent=true, IsShare=true
 
-		first, err := m.Login("1000")
+		first, err := m.Login(t.Context(), "1000")
 		require.NoError(t, err)
-		second, err := m.Login("1000")
+		second, err := m.Login(t.Context(), "1000")
 		require.NoError(t, err)
 
 		assert.Equal(t, first, second)
@@ -207,16 +209,16 @@ func TestChar_ShareAndConcurrency(t *testing.T) {
 	t.Run("different devices get different tokens", func(t *testing.T) {
 		m, _ := newCharManager(t, nil)
 
-		web, err := m.Login("1000", "web")
+		web, err := m.Login(t.Context(), "1000", "web")
 		require.NoError(t, err)
-		app, err := m.Login("1000", "app")
+		app, err := m.Login(t.Context(), "1000", "app")
 		require.NoError(t, err)
 
 		assert.NotEqual(t, web, app)
-		assert.True(t, m.IsLogin(web))
-		assert.True(t, m.IsLogin(app))
+		assert.True(t, m.IsLogin(t.Context(), web))
+		assert.True(t, m.IsLogin(t.Context(), app))
 
-		list, err := m.GetTokenValueListByLoginID("1000")
+		list, err := m.GetTokenValueListByLoginID(t.Context(), "1000")
 		require.NoError(t, err)
 		assert.ElementsMatch(t, []string{web, app}, list)
 	})
@@ -234,15 +236,15 @@ func TestChar_ShareAndConcurrency(t *testing.T) {
 			cfg.IsShare = false
 		})
 
-		first, err := m.Login("1000")
+		first, err := m.Login(t.Context(), "1000")
 		require.NoError(t, err)
-		second, err := m.Login("1000")
+		second, err := m.Login(t.Context(), "1000")
 		require.NoError(t, err)
 
 		assert.NotEqual(t, first, second)
-		assert.True(t, m.IsLogin(second))
-		assert.False(t, m.IsLogin(first))
-		_, err = m.CheckLoginWithState(first)
+		assert.True(t, m.IsLogin(t.Context(), second))
+		assert.False(t, m.IsLogin(t.Context(), first))
+		_, err = m.CheckLoginWithState(t.Context(), first)
 		assert.ErrorIs(t, err, errs.ErrKickedOut)
 	})
 }
@@ -250,13 +252,13 @@ func TestChar_ShareAndConcurrency(t *testing.T) {
 func TestChar_Logout(t *testing.T) {
 	t.Run("by login id", func(t *testing.T) {
 		m, st := newCharManager(t, nil)
-		token, err := m.Login("1000")
+		token, err := m.Login(t.Context(), "1000")
 		require.NoError(t, err)
 
-		require.NoError(t, m.Logout("1000"))
+		require.NoError(t, m.Logout(t.Context(), "1000"))
 
-		assert.False(t, m.IsLogin(token))
-		assert.ErrorIs(t, m.CheckLogin(token), errs.ErrNotLogin)
+		assert.False(t, m.IsLogin(t.Context(), token))
+		assert.ErrorIs(t, m.CheckLogin(t.Context(), token), errs.ErrNotLogin)
 		// The token and account keys are removed; the account session is kept.
 		// Token 键与账号键被删除，账号会话保留。
 		assert.Equal(t, []string{"satoken:session:1000"}, sortedKeys(t, st))
@@ -264,36 +266,36 @@ func TestChar_Logout(t *testing.T) {
 
 	t.Run("by token", func(t *testing.T) {
 		m, _ := newCharManager(t, nil)
-		token, err := m.Login("1000")
+		token, err := m.Login(t.Context(), "1000")
 		require.NoError(t, err)
 
-		require.NoError(t, m.LogoutByToken(token))
+		require.NoError(t, m.LogoutByToken(t.Context(), token))
 
-		assert.False(t, m.IsLogin(token))
+		assert.False(t, m.IsLogin(t.Context(), token))
 	})
 
 	t.Run("logging out twice is not an error", func(t *testing.T) {
 		m, _ := newCharManager(t, nil)
-		_, err := m.Login("1000")
+		_, err := m.Login(t.Context(), "1000")
 		require.NoError(t, err)
 
-		require.NoError(t, m.Logout("1000"))
-		assert.NoError(t, m.Logout("1000"))
-		assert.NoError(t, m.Logout("never-logged-in"))
-		assert.NoError(t, m.LogoutByToken(""))
+		require.NoError(t, m.Logout(t.Context(), "1000"))
+		assert.NoError(t, m.Logout(t.Context(), "1000"))
+		assert.NoError(t, m.Logout(t.Context(), "never-logged-in"))
+		assert.NoError(t, m.LogoutByToken(t.Context(), ""))
 	})
 
 	t.Run("only the named device is logged out", func(t *testing.T) {
 		m, _ := newCharManager(t, nil)
-		web, err := m.Login("1000", "web")
+		web, err := m.Login(t.Context(), "1000", "web")
 		require.NoError(t, err)
-		app, err := m.Login("1000", "app")
+		app, err := m.Login(t.Context(), "1000", "app")
 		require.NoError(t, err)
 
-		require.NoError(t, m.Logout("1000", "web"))
+		require.NoError(t, m.Logout(t.Context(), "1000", "web"))
 
-		assert.False(t, m.IsLogin(web))
-		assert.True(t, m.IsLogin(app))
+		assert.False(t, m.IsLogin(t.Context(), web))
+		assert.True(t, m.IsLogin(t.Context(), app))
 	})
 }
 
@@ -304,13 +306,13 @@ func TestChar_KickoutAndReplaced(t *testing.T) {
 		marker  string
 		wantErr error
 	}{
-		{"Kickout", func(m *Manager) error { return m.Kickout("1000") }, "KICK_OUT", errs.ErrKickedOut},
-		{"Replaced", func(m *Manager) error { return m.Replaced("1000") }, "BE_REPLACED", errs.ErrTokenReplaced},
+		{"Kickout", func(m *Manager) error { return m.Kickout(t.Context(), "1000") }, "KICK_OUT", errs.ErrKickedOut},
+		{"Replaced", func(m *Manager) error { return m.Replaced(t.Context(), "1000") }, "BE_REPLACED", errs.ErrTokenReplaced},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			m, st := newCharManager(t, nil)
-			token, err := m.Login("1000")
+			token, err := m.Login(t.Context(), "1000")
 			require.NoError(t, err)
 
 			require.NoError(t, tt.act(m))
@@ -318,77 +320,77 @@ func TestChar_KickoutAndReplaced(t *testing.T) {
 			// The token key stays, holding a marker instead of the TokenInfo.
 			// Token 键仍然存在，但值从 TokenInfo 变成了状态标记。
 			assert.Equal(t, tt.marker, storedString(t, st, "satoken:token:"+token))
-			assert.False(t, st.Exists("satoken:account:1000:default"))
+			assert.False(t, storagetest.Has(st, "satoken:account:1000:default"))
 
-			assert.False(t, m.IsLogin(token))
-			_, err = m.CheckLoginWithState(token)
+			assert.False(t, m.IsLogin(t.Context(), token))
+			_, err = m.CheckLoginWithState(t.Context(), token)
 			assert.ErrorIs(t, err, tt.wantErr)
 
 			// CheckLogin hides the reason and only reports "not logged in".
 			// CheckLogin 不暴露原因，只报告「未登录」。
-			err = m.CheckLogin(token)
+			err = m.CheckLogin(t.Context(), token)
 			assert.ErrorIs(t, err, errs.ErrNotLogin)
 			assert.NotErrorIs(t, err, tt.wantErr)
 
 			// A new login works and yields a fresh token | 可以重新登录，并得到新的 Token
-			again, err := m.Login("1000")
+			again, err := m.Login(t.Context(), "1000")
 			require.NoError(t, err)
 			assert.NotEqual(t, token, again)
-			assert.True(t, m.IsLogin(again))
+			assert.True(t, m.IsLogin(t.Context(), again))
 		})
 	}
 
 	t.Run("by token", func(t *testing.T) {
 		m, _ := newCharManager(t, nil)
-		token, err := m.Login("1000")
+		token, err := m.Login(t.Context(), "1000")
 		require.NoError(t, err)
 
-		require.NoError(t, m.KickoutByToken(token))
+		require.NoError(t, m.KickoutByToken(t.Context(), token))
 
-		_, err = m.CheckLoginWithState(token)
+		_, err = m.CheckLoginWithState(t.Context(), token)
 		assert.ErrorIs(t, err, errs.ErrKickedOut)
 	})
 
 	t.Run("kicking a user who is not logged in is not an error", func(t *testing.T) {
 		m, _ := newCharManager(t, nil)
-		assert.NoError(t, m.Kickout("nobody"))
-		assert.NoError(t, m.Replaced("nobody"))
+		assert.NoError(t, m.Kickout(t.Context(), "nobody"))
+		assert.NoError(t, m.Replaced(t.Context(), "nobody"))
 	})
 }
 
 func TestChar_Disable(t *testing.T) {
 	t.Run("timed", func(t *testing.T) {
 		m, st := newCharManager(t, nil)
-		token, err := m.Login("1000")
+		token, err := m.Login(t.Context(), "1000")
 		require.NoError(t, err)
 
-		require.NoError(t, m.Disable("1000", time.Hour))
+		require.NoError(t, m.Disable(t.Context(), "1000", time.Hour))
 
-		assert.True(t, m.IsDisable("1000"))
+		assert.True(t, m.IsDisable(t.Context(), "1000"))
 		assert.Equal(t, "1", storedString(t, st, "satoken:disable:1000"))
-		secs, err := m.GetDisableTime("1000")
+		secs, err := m.GetDisableTime(t.Context(), "1000")
 		require.NoError(t, err)
 		assert.InDelta(t, 3600, secs, 2)
 
 		// Disabling ends the existing login and blocks a new one.
 		// 封禁会终止已有登录，并阻止再次登录。
-		assert.False(t, m.IsLogin(token))
-		_, err = m.Login("1000")
+		assert.False(t, m.IsLogin(t.Context(), token))
+		_, err = m.Login(t.Context(), "1000")
 		assert.ErrorIs(t, err, errs.ErrAccountDisabled)
 
-		require.NoError(t, m.Untie("1000"))
-		assert.False(t, m.IsDisable("1000"))
-		_, err = m.Login("1000")
+		require.NoError(t, m.Untie(t.Context(), "1000"))
+		assert.False(t, m.IsDisable(t.Context(), "1000"))
+		_, err = m.Login(t.Context(), "1000")
 		assert.NoError(t, err)
 	})
 
 	t.Run("permanent", func(t *testing.T) {
 		m, _ := newCharManager(t, nil)
 
-		require.NoError(t, m.Disable("1000", 0))
+		require.NoError(t, m.Disable(t.Context(), "1000", 0))
 
-		assert.True(t, m.IsDisable("1000"))
-		secs, err := m.GetDisableTime("1000")
+		assert.True(t, m.IsDisable(t.Context(), "1000"))
+		secs, err := m.GetDisableTime(t.Context(), "1000")
 		require.NoError(t, err)
 		assert.EqualValues(t, -1, secs)
 	})
@@ -396,12 +398,10 @@ func TestChar_Disable(t *testing.T) {
 	t.Run("not disabled", func(t *testing.T) {
 		m, _ := newCharManager(t, nil)
 
-		assert.False(t, m.IsDisable("1000"))
-		// With the in-memory driver this is (-2, error). The Redis driver returns
-		// its TTL sentinels in nanoseconds, so the same call yields (0, nil) there.
-		// 内存驱动下结果是 (-2, error)。Redis 驱动的 TTL 哨兵值以纳秒为单位，
-		// 同样的调用在 Redis 上得到的是 (0, nil)。
-		secs, err := m.GetDisableTime("1000")
+		assert.False(t, m.IsDisable(t.Context(), "1000"))
+		// Every driver answers (-2, error) for a key that does not exist.
+		// 键不存在时，任何驱动都返回 (-2, error)。
+		secs, err := m.GetDisableTime(t.Context(), "1000")
 		assert.Error(t, err)
 		assert.EqualValues(t, -2, secs)
 	})
@@ -409,13 +409,13 @@ func TestChar_Disable(t *testing.T) {
 
 func TestChar_PermissionsAndRoles(t *testing.T) {
 	m, _ := newCharManager(t, nil)
-	_, err := m.Login("1000")
+	_, err := m.Login(t.Context(), "1000")
 	require.NoError(t, err)
 
-	require.NoError(t, m.SetPermissions("1000", []string{"user:read", "order:*"}))
-	require.NoError(t, m.SetRoles("1000", []string{"admin", "auditor"}))
+	require.NoError(t, m.SetPermissions(t.Context(), "1000", []string{"user:read", "order:*"}))
+	require.NoError(t, m.SetRoles(t.Context(), "1000", []string{"admin", "auditor"}))
 
-	perms, err := m.GetPermissions("1000")
+	perms, err := m.GetPermissions(t.Context(), "1000")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"user:read", "order:*"}, perms)
 
@@ -430,81 +430,80 @@ func TestChar_PermissionsAndRoles(t *testing.T) {
 		{"", false},
 	}
 	for _, tt := range permTests {
-		assert.Equal(t, tt.want, m.HasPermission("1000", tt.perm), "HasPermission(%q)", tt.perm)
+		assert.Equal(t, tt.want, m.HasPermission(t.Context(), "1000", tt.perm), "HasPermission(%q)", tt.perm)
 	}
 
-	assert.True(t, m.HasPermissionsAnd("1000", []string{"user:read", "order:list"}))
-	assert.False(t, m.HasPermissionsAnd("1000", []string{"user:read", "user:write"}))
-	assert.True(t, m.HasPermissionsOr("1000", []string{"user:write", "user:read"}))
-	assert.False(t, m.HasPermissionsOr("1000", []string{"user:write", "user:delete"}))
+	assert.True(t, m.HasPermissionsAnd(t.Context(), "1000", []string{"user:read", "order:list"}))
+	assert.False(t, m.HasPermissionsAnd(t.Context(), "1000", []string{"user:read", "user:write"}))
+	assert.True(t, m.HasPermissionsOr(t.Context(), "1000", []string{"user:write", "user:read"}))
+	assert.False(t, m.HasPermissionsOr(t.Context(), "1000", []string{"user:write", "user:delete"}))
 
-	assert.True(t, m.HasRole("1000", "admin"))
-	assert.False(t, m.HasRole("1000", "root"))
-	assert.True(t, m.HasRolesAnd("1000", []string{"admin", "auditor"}))
-	assert.False(t, m.HasRolesAnd("1000", []string{"admin", "root"}))
-	assert.True(t, m.HasRolesOr("1000", []string{"root", "auditor"}))
+	assert.True(t, m.HasRole(t.Context(), "1000", "admin"))
+	assert.False(t, m.HasRole(t.Context(), "1000", "root"))
+	assert.True(t, m.HasRolesAnd(t.Context(), "1000", []string{"admin", "auditor"}))
+	assert.False(t, m.HasRolesAnd(t.Context(), "1000", []string{"admin", "root"}))
+	assert.True(t, m.HasRolesOr(t.Context(), "1000", []string{"root", "auditor"}))
 
 	// Another account sees none of it | 其他账号看不到这些权限与角色
-	assert.False(t, m.HasPermission("2000", "user:read"))
-	assert.False(t, m.HasRole("2000", "admin"))
+	assert.False(t, m.HasPermission(t.Context(), "2000", "user:read"))
+	assert.False(t, m.HasRole(t.Context(), "2000", "admin"))
 }
 
 func TestChar_SessionAcrossLogins(t *testing.T) {
 	t.Run("a shared-token login keeps the session", func(t *testing.T) {
 		m, _ := newCharManager(t, nil)
-		_, err := m.Login("1000")
+		_, err := m.Login(t.Context(), "1000")
 		require.NoError(t, err)
-		require.NoError(t, m.SetPermissions("1000", []string{"user:read"}))
+		require.NoError(t, m.SetPermissions(t.Context(), "1000", []string{"user:read"}))
 
-		_, err = m.Login("1000") // returns the existing token | 返回已有 Token
+		_, err = m.Login(t.Context(), "1000") // returns the existing token | 返回已有 Token
 		require.NoError(t, err)
 
-		assert.True(t, m.HasPermission("1000", "user:read"))
+		assert.True(t, m.HasPermission(t.Context(), "1000", "user:read"))
 	})
 
-	// KNOWN DEFECT (plan item Q16): a login that issues a new token rebuilds the
-	// account session from scratch, dropping permissions, roles and custom data.
-	// KNOWN DEFECT（计划 Q16）：签发新 Token 的登录会从头重建账号会话，
-	// 之前写入的权限、角色与自定义数据全部丢失。
-	t.Run("a login on another device wipes the session", func(t *testing.T) {
+	// A new login keeps the permissions, roles and data of the account session (Q16).
+	// 新的登录保留账号会话里的权限、角色与数据（Q16）。
+	t.Run("a login on another device keeps the session", func(t *testing.T) {
 		m, _ := newCharManager(t, nil)
-		_, err := m.Login("1000", "web")
+		_, err := m.Login(t.Context(), "1000", "web")
 		require.NoError(t, err)
-		require.NoError(t, m.SetPermissions("1000", []string{"user:read"}))
+		require.NoError(t, m.SetPermissions(t.Context(), "1000", []string{"user:read"}))
 
-		_, err = m.Login("1000", "app")
+		_, err = m.Login(t.Context(), "1000", "app")
 		require.NoError(t, err)
 
-		assert.False(t, m.HasPermission("1000", "user:read"))
+		assert.True(t, m.HasPermission(t.Context(), "1000", "user:read"))
 	})
 }
 
 func TestChar_KeyPrefix(t *testing.T) {
 	t.Run("custom prefix", func(t *testing.T) {
 		m, st := newCharManager(t, func(cfg *config.Config) { cfg.KeyPrefix = "app1:" })
-		token, err := m.Login("1000")
+		token, err := m.Login(t.Context(), "1000")
 		require.NoError(t, err)
 
 		assert.Equal(t, []string{
 			"app1:account:1000:default",
 			"app1:session:1000",
+			"app1:terminal:1000",
 			"app1:token:" + token,
 		}, sortedKeys(t, st))
 	})
 
-	// KNOWN DEFECT: an empty prefix falls back to "satoken" without the colon,
-	// although the configuration comment says empty means "no prefix".
-	// KNOWN DEFECT：前缀为空时回退成不带冒号的 "satoken"，
-	// 而配置项注释写的是「为空表示不加前缀」。
+	// An empty prefix selects the default one; set "satoken" to read v0.2.4 data
+	// written with an empty prefix.
+	// 前缀为空时使用默认前缀；要读取 v0.2.4 在空前缀下写入的数据，请显式设为 "satoken"。
 	t.Run("empty prefix", func(t *testing.T) {
 		m, st := newCharManager(t, func(cfg *config.Config) { cfg.KeyPrefix = "" })
-		token, err := m.Login("1")
+		token, err := m.Login(t.Context(), "1")
 		require.NoError(t, err)
 
 		assert.Equal(t, []string{
-			"satokenaccount:1:default",
-			"satokensession:1",
-			"satokentoken:" + token,
+			"satoken:account:1:default",
+			"satoken:session:1",
+			"satoken:terminal:1",
+			"satoken:token:" + token,
 		}, sortedKeys(t, st))
 	})
 }
@@ -528,83 +527,74 @@ func TestChar_StorageOutage(t *testing.T) {
 
 	t.Run("login checks fail closed", func(t *testing.T) {
 		m, f := newFaultyManager(t)
-		token, err := m.Login("1000")
+		token, err := m.Login(t.Context(), "1000")
 		require.NoError(t, err)
 
 		f.FailAll(errDown)
 
-		assert.False(t, m.IsLogin(token))
-		assert.Error(t, m.CheckLogin(token))
-		_, err = m.GetLoginID(token)
+		assert.False(t, m.IsLogin(t.Context(), token))
+		assert.Error(t, m.CheckLogin(t.Context(), token))
+		_, err = m.GetLoginID(t.Context(), token)
 		assert.Error(t, err)
 
 		f.Heal()
-		assert.True(t, m.IsLogin(token), "the login must be intact once the storage is back")
+		assert.True(t, m.IsLogin(t.Context(), token), "the login must be intact once the storage is back")
 	})
 
 	t.Run("login fails when the storage cannot be written", func(t *testing.T) {
 		m, f := newFaultyManager(t)
 		f.Fail(storagetest.OpSet, errDown)
 
-		_, err := m.Login("1000")
+		_, err := m.Login(t.Context(), "1000")
 
 		assert.Error(t, err)
 	})
 
 	t.Run("permission checks fail closed", func(t *testing.T) {
 		m, f := newFaultyManager(t)
-		_, err := m.Login("1000")
+		_, err := m.Login(t.Context(), "1000")
 		require.NoError(t, err)
-		require.NoError(t, m.SetPermissions("1000", []string{"user:read"}))
-		require.NoError(t, m.SetRoles("1000", []string{"admin"}))
+		require.NoError(t, m.SetPermissions(t.Context(), "1000", []string{"user:read"}))
+		require.NoError(t, m.SetRoles(t.Context(), "1000", []string{"admin"}))
 
 		f.FailAll(errDown)
 
-		assert.False(t, m.HasPermission("1000", "user:read"))
-		assert.False(t, m.HasRole("1000", "admin"))
+		assert.False(t, m.HasPermission(t.Context(), "1000", "user:read"))
+		assert.False(t, m.HasRole(t.Context(), "1000", "admin"))
 	})
 
-	// KNOWN DEFECT (plan item S7): Exists cannot report an error, so during an
-	// outage a disabled account looks enabled.
-	// KNOWN DEFECT（计划 S7）：Exists 无法返回错误，存储故障期间被封禁的账号看起来未被封禁。
-	t.Run("disable check fails open", func(t *testing.T) {
+	// A ban that cannot be read counts as a ban (S7).
+	// 读不到的封禁记录按已封禁处理（S7）。
+	t.Run("disable check fails closed", func(t *testing.T) {
 		m, f := newFaultyManager(t)
-		require.NoError(t, m.Disable("1000", time.Hour))
-		require.True(t, m.IsDisable("1000"))
+		require.NoError(t, m.Disable(t.Context(), "1000", time.Hour))
+		require.True(t, m.IsDisable(t.Context(), "1000"))
 
 		f.Fail(storagetest.OpExists, errDown)
+		f.Fail(storagetest.OpGet, errDown)
 
-		assert.False(t, m.IsDisable("1000"))
+		assert.True(t, m.IsDisable(t.Context(), "1000"))
 	})
 }
 
-// TestChar_GetNilNilCountsAsLoggedIn pins the hazard behind plan item S7: the
-// interface comment says Get returns nil for a missing key, and a driver that
-// follows it literally makes every token look valid.
-// TestChar_GetNilNilCountsAsLoggedIn 固定计划 S7 背后的隐患：接口注释写的是
-// 「键不存在时 Get 返回 nil」，照字面实现的驱动会让任意 Token 都被判定为已登录。
-func TestChar_GetNilNilCountsAsLoggedIn(t *testing.T) {
+// TestChar_GetNilNilIsNotLoggedIn pins that a driver reporting a missing key as
+// (nil, nil) does not make every token look valid.
+// TestChar_GetNilNilIsNotLoggedIn 固定：用 (nil, nil) 表示键不存在的驱动，
+// 不会让任意 Token 都被判定为已登录。
+func TestChar_GetNilNilIsNotLoggedIn(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.IsPrintBanner = false
 	cfg.AutoRenew = false
-	m := NewManager(nilGetStorage{Storage: memory.NewStorage()}, cfg)
+	m := NewManager(adapter.FromLegacy(nilGetStorage{}), cfg)
 	t.Cleanup(m.CloseManager)
 
-	// KNOWN DEFECT (plan item S7) | KNOWN DEFECT（计划 S7）
-	assert.True(t, m.IsLogin("made-up-token"))
+	assert.False(t, m.IsLogin(t.Context(), "made-up-token"))
 }
 
-// nilGetStorage reports a missing key as (nil, nil), as the adapter.Storage
-// doc comment describes.
-// nilGetStorage 按 adapter.Storage 注释描述的方式，把不存在的键报告为 (nil, nil)。
+// nilGetStorage is a v1 driver that reports a missing key as (nil, nil).
+// nilGetStorage 是用 (nil, nil) 表示键不存在的 v1 驱动。
 type nilGetStorage struct {
-	adapter.Storage
+	adapter.LegacyStorage
 }
 
-func (s nilGetStorage) Get(key string) (any, error) {
-	v, err := s.Storage.Get(key)
-	if err != nil {
-		return nil, nil
-	}
-	return v, nil
-}
+func (nilGetStorage) Get(string) (any, error) { return nil, nil }

@@ -100,7 +100,7 @@ func TestAllTokenStyles(t *testing.T) {
 			cfg := &config.Config{
 				TokenStyle:   style,
 				Timeout:      3600,
-				JwtSecretKey: "test-secret-key",
+				JwtSecretKey: "test-secret-key-of-at-least-32-bytes",
 			}
 			gen := NewGenerator(cfg)
 

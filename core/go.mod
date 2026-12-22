@@ -6,7 +6,7 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/uuid v1.6.0
 	github.com/panjf2000/ants/v2 v2.12.1
-	github.com/sa-tokens/sa-token-go/storage/memory v0.2.4
+	github.com/sa-tokens/sa-token-go/storage/memory v0.3.0
 	github.com/stretchr/testify v1.12.1
 )
 

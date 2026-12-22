@@ -20,7 +20,7 @@ func TestPathAuthMiddleware_PropagatesContext(t *testing.T) {
 	mgr := core.NewManager(st, cfg)
 	p := NewPlugin(mgr)
 
-	token, _ := mgr.Login("user1")
+	token, _ := mgr.Login(t.Context(), "user1")
 	pathCfg := core.NewPathAuthConfig().SetInclude([]string{"/secure"})
 
 	var gotLoginID string

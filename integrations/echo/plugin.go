@@ -1,11 +1,11 @@
 package echo
 
 import (
-	"errors"
-	"net/http"
+	"github.com/sa-tokens/sa-token-go/core/httpx"
 
 	"github.com/labstack/echo/v4"
 	"github.com/sa-tokens/sa-token-go/core"
+	"github.com/sa-tokens/sa-token-go/stputil"
 )
 
 // Plugin Echo plugin for Sa-Token | Echo插件
@@ -34,116 +34,72 @@ func (p *Plugin) TokenInterceptor() echo.MiddlewareFunc {
 	}
 }
 
-// AuthMiddleware authentication middleware | 认证中间件
+// AuthMiddleware requires a signed-in caller | 认证中间件：要求已登录
 func (p *Plugin) AuthMiddleware() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
-			ctx := NewEchoContext(c)
-			saCtx := core.NewContext(ctx, p.manager)
-
-			if err := saCtx.CheckLogin(); err != nil {
-				return writeErrorResponse(c, err)
+			rc := NewEchoContext(c)
+			d := httpx.Authenticate(rc, p.manager)
+			if !d.Allow {
+				return writeDecision(c, d)
 			}
-
-			c.Set("satoken", saCtx)
+			c.SetRequest(c.Request().WithContext(stputil.NewContext(c.Request().Context(), d.LoginID)))
+			c.Set("satoken", core.NewContext(rc, p.manager))
 			return next(c)
 		}
 	}
 }
 
-// PathAuthMiddleware path-based authentication middleware | 基于路径的鉴权中间件
+// PathAuthMiddleware applies the path rules of config | 基于路径的鉴权中间件
 func (p *Plugin) PathAuthMiddleware(config *core.PathAuthConfig) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			path := c.Request().URL.Path
-			ctx := NewEchoContext(c)
-			token := core.ReadTokenFromRequest(ctx, p.manager)
-
-			result := core.ProcessAuth(path, token, config, p.manager)
-
-			if result.ShouldReject() {
-				return writeErrorResponse(c, core.NewPathAuthRequiredError(path))
+			rc := NewEchoContext(c)
+			d := httpx.PathAuth(rc, p.manager, path, config)
+			if !d.Allow {
+				return writeDecision(c, d)
 			}
-
-			if result.IsValid && result.TokenInfo != nil {
-				ctx := NewEchoContext(c)
-				saCtx := core.NewContext(ctx, p.manager)
-				c.Set("satoken", saCtx)
-				c.Set("loginID", result.LoginID())
+			c.SetRequest(c.Request().WithContext(stputil.NewContext(c.Request().Context(), d.LoginID)))
+			if d.LoginID != "" {
+				c.Set("satoken", core.NewContext(rc, p.manager))
+				c.Set("loginID", d.LoginID)
 			}
-
 			return next(c)
 		}
 	}
 }
 
-// PermissionRequired permission validation middleware | 权限验证中间件
+// PermissionRequired requires a permission | 权限验证中间件
 func (p *Plugin) PermissionRequired(permission string) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
-			ctx := NewEchoContext(c)
-			saCtx := core.NewContext(ctx, p.manager)
-
-			if err := saCtx.CheckLogin(); err != nil {
-				return writeErrorResponse(c, err)
+			rc := NewEchoContext(c)
+			d := httpx.RequirePermission(rc, p.manager, permission)
+			if !d.Allow {
+				return writeDecision(c, d)
 			}
-
-			if !saCtx.HasPermission(permission) {
-				return writeErrorResponse(c, core.NewPermissionDeniedError(permission))
-			}
-
-			c.Set("satoken", saCtx)
+			c.SetRequest(c.Request().WithContext(stputil.NewContext(c.Request().Context(), d.LoginID)))
+			c.Set("satoken", core.NewContext(rc, p.manager))
 			return next(c)
 		}
 	}
 }
 
-// RoleRequired role validation middleware | 角色验证中间件
+// RoleRequired requires a role | 角色验证中间件
 func (p *Plugin) RoleRequired(role string) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
-			ctx := NewEchoContext(c)
-			saCtx := core.NewContext(ctx, p.manager)
-
-			if err := saCtx.CheckLogin(); err != nil {
-				return writeErrorResponse(c, err)
+			rc := NewEchoContext(c)
+			d := httpx.RequireRole(rc, p.manager, role)
+			if !d.Allow {
+				return writeDecision(c, d)
 			}
-
-			if !saCtx.HasRole(role) {
-				return writeErrorResponse(c, core.NewRoleDeniedError(role))
-			}
-
-			c.Set("satoken", saCtx)
+			c.SetRequest(c.Request().WithContext(stputil.NewContext(c.Request().Context(), d.LoginID)))
+			c.Set("satoken", core.NewContext(rc, p.manager))
 			return next(c)
 		}
 	}
-}
-
-// LoginHandler 登录处理器
-func (p *Plugin) LoginHandler(c echo.Context) error {
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		Device   string `json:"device"`
-	}
-
-	if err := c.Bind(&req); err != nil {
-		return writeErrorResponse(c, core.NewError(core.CodeBadRequest, "invalid request parameters", err))
-	}
-
-	device := req.Device
-	if device == "" {
-		device = "default"
-	}
-
-	token, err := p.manager.Login(req.Username, device)
-	if err != nil {
-		return writeErrorResponse(c, core.NewError(core.CodeServerError, "login failed", err))
-	}
-
-	return writeSuccessResponse(c, map[string]interface{}{
-		"token": token,
-	})
 }
 
 // GetTokenFromCtx 获取 TokenInterceptor 写入的 token
@@ -168,55 +124,7 @@ func GetSaToken(c echo.Context) (*core.SaTokenContext, bool) {
 
 // ============ Error Handling Helpers | 错误处理辅助函数 ============
 
-// writeErrorResponse writes a standardized error response | 写入标准化的错误响应
-func writeErrorResponse(c echo.Context, err error) error {
-	var saErr *core.SaTokenError
-	var code int
-	var message string
-	var httpStatus int
-
-	// Check if it's a SaTokenError | 检查是否为SaTokenError
-	if errors.As(err, &saErr) {
-		code = saErr.Code
-		message = saErr.Message
-		httpStatus = getHTTPStatusFromCode(code)
-	} else {
-		// Handle standard errors | 处理标准错误
-		code = core.CodeServerError
-		message = err.Error()
-		httpStatus = http.StatusInternalServerError
-	}
-
-	return c.JSON(httpStatus, map[string]interface{}{
-		"code":    code,
-		"message": message,
-		"error":   err.Error(),
-	})
-}
-
-// writeSuccessResponse writes a standardized success response | 写入标准化的成功响应
-func writeSuccessResponse(c echo.Context, data interface{}) error {
-	return c.JSON(http.StatusOK, map[string]interface{}{
-		"code":    core.CodeSuccess,
-		"message": "success",
-		"data":    data,
-	})
-}
-
-// getHTTPStatusFromCode converts Sa-Token error code to HTTP status | 将Sa-Token错误码转换为HTTP状态码
-func getHTTPStatusFromCode(code int) int {
-	switch code {
-	case core.CodeNotLogin:
-		return http.StatusUnauthorized
-	case core.CodePermissionDenied:
-		return http.StatusForbidden
-	case core.CodeBadRequest:
-		return http.StatusBadRequest
-	case core.CodeNotFound:
-		return http.StatusNotFound
-	case core.CodeServerError:
-		return http.StatusInternalServerError
-	default:
-		return http.StatusInternalServerError
-	}
+// writeDecision writes a refusal | 写出拒绝响应
+func writeDecision(c echo.Context, d httpx.Decision) error {
+	return c.JSON(d.Status, map[string]any{"code": d.Code, "message": d.Message, "error": d.Detail})
 }

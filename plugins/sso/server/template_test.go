@@ -42,20 +42,20 @@ func TestCheckRedirectURL_Reject(t *testing.T) {
 
 func TestCreateTicketAndCheckTicket(t *testing.T) {
 	tpl := serverTpl(t)
-	tok, err := tpl.CreateTicketAndSave("cli", "u1", "tv1")
+	tok, err := tpl.CreateTicketAndSave(t.Context(), "cli", "u1", "tv1")
 	require.NoError(t, err)
-	tm, err := tpl.CheckTicketAndDelete(tok, "cli")
+	tm, err := tpl.CheckTicketAndDelete(t.Context(), tok, "cli")
 	require.NoError(t, err)
 	assert.Equal(t, "u1", tm.LoginID)
 
-	_, err = tpl.CheckTicketAndDelete(tok, "cli")
+	_, err = tpl.CheckTicketAndDelete(t.Context(), tok, "cli")
 	assert.Error(t, err)
 }
 
 func TestCheckTicketAndDelete_ClientMismatch(t *testing.T) {
 	tpl := serverTpl(t)
-	tk, err := tpl.CreateTicketAndSave("cli", "u2", "")
+	tk, err := tpl.CreateTicketAndSave(t.Context(), "cli", "u2", "")
 	require.NoError(t, err)
-	_, err = tpl.CheckTicketAndDelete(tk, "other")
+	_, err = tpl.CheckTicketAndDelete(t.Context(), tk, "other")
 	assert.Error(t, err)
 }

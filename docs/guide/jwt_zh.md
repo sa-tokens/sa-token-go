@@ -6,6 +6,8 @@
 
 JWT（JSON Web Token）是一种无状态的 Token 方案，Token 本身包含了用户信息和过期时间，非常适合分布式系统。
 
+> **在 Sa-Token-Go 中，JWT 是会话令牌。** 每次校验都读取存储，因此登出、踢下线和封禁有效。只验签名的服务在 `exp` 之前感知不到这些变化。`exp` 在签发时确定，`AutoRenew` 和 `RenewTimeout` 不会改变它。
+
 Sa-Token-Go 完整支持 JWT Token，你可以通过简单的配置切换到 JWT 模式。
 
 ## JWT 优势

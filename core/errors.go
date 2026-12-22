@@ -14,6 +14,7 @@ var (
 	ErrTokenExpired   = errs.ErrTokenExpired
 	ErrInvalidLoginID = errs.ErrInvalidLoginID
 	ErrInvalidDevice  = errs.ErrInvalidDevice
+	ErrInvalidService = errs.ErrInvalidService
 
 	ErrPermissionDenied = errs.ErrPermissionDenied
 	ErrRoleDenied       = errs.ErrRoleDenied
@@ -76,11 +77,15 @@ var (
 	ErrStorageUnavailable = errs.ErrStorageUnavailable
 	ErrInvalidConfig      = errs.ErrInvalidConfig
 
+	ErrSearchWindow = errs.ErrSearchWindow
+
 	ErrSameTokenInvalid = errs.ErrSameTokenInvalid
 
 	ErrApiKeyNotFound = errs.ErrApiKeyNotFound
 	ErrApiKeyExpired  = errs.ErrApiKeyExpired
 	ErrApiKeyDisabled = errs.ErrApiKeyDisabled
+
+	ErrNotInitialized = errs.ErrNotInitialized
 
 	ErrSignatureInvalid = errs.ErrSignatureInvalid
 	ErrSignatureExpired = errs.ErrSignatureExpired
@@ -284,8 +289,7 @@ func IsTokenError(err error) bool {
 
 // GetErrorCode extracts code | 提取错误码
 func GetErrorCode(err error) int {
-	var saErr *SaTokenError
-	if errors.As(err, &saErr) {
+	if saErr, ok := errors.AsType[*SaTokenError](err); ok {
 		return saErr.Code
 	}
 	return CodeServerError
@@ -297,6 +301,11 @@ const (
 	CodeBadRequest       = 400
 	CodeNotLogin         = 401
 	CodePermissionDenied = 403
+	// The two path codes intentionally equal CodeNotLogin and CodePermissionDenied:
+	// they are the HTTP status clients already receive. Do not list both of a pair
+	// in one switch.
+	// 两个路径错误码有意与 CodeNotLogin、CodePermissionDenied 相同：它们就是客户端收到的
+	// HTTP 状态。不要在同一个 switch 里同时列出一对。
 	CodePathAuthRequired = 401
 	CodePathNotAllowed   = 403
 	CodeNotFound         = 404

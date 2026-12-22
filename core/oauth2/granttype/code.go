@@ -11,11 +11,11 @@ type AuthorizationCodeHandler struct{}
 func (AuthorizationCodeHandler) Type() string { return "authorization_code" }
 
 // Authorize exchanges code for tokens | 用 code 换 token
-func (AuthorizationCodeHandler) Authorize(ctx adapter.RequestContext, deps Deps) (*Result, error) {
-	clientID := ctx.GetPostForm("client_id")
-	clientSecret := ctx.GetPostForm("client_secret")
-	code := ctx.GetPostForm("code")
-	redirectURI := ctx.GetPostForm("redirect_uri")
+func (AuthorizationCodeHandler) Authorize(rc adapter.RequestContext, deps Deps) (*Result, error) {
+	clientID := rc.GetPostForm("client_id")
+	clientSecret := rc.GetPostForm("client_secret")
+	code := rc.GetPostForm("code")
+	redirectURI := rc.GetPostForm("redirect_uri")
 	if code == "" {
 		return nil, errs.ErrOAuth2ParamMissing("code")
 	}
@@ -28,7 +28,7 @@ func (AuthorizationCodeHandler) Authorize(ctx adapter.RequestContext, deps Deps)
 	if err := deps.Template.CheckGrantType(clientID, "authorization_code"); err != nil {
 		return nil, err
 	}
-	tok, err := deps.Server.ConsumeAuthorizationCode(code, clientID, clientSecret, redirectURI)
+	tok, err := deps.Server.ConsumeAuthorizationCode(rc.Context(), code, clientID, clientSecret, redirectURI, rc.GetPostForm("code_verifier"))
 	if err != nil {
 		return nil, err
 	}

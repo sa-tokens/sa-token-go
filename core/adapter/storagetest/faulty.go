@@ -1,6 +1,9 @@
 package storagetest
 
 import (
+	"context"
+	"errors"
+	"iter"
 	"sync"
 	"time"
 
@@ -18,11 +21,12 @@ const (
 	OpGet
 	OpDelete
 	OpExists
-	OpKeys
+	OpScan
 	OpExpire
 	OpTTL
-	OpClear
 	OpPing
+	OpSetNX
+	OpGetDel
 )
 
 // Faulty wraps a storage and makes chosen operations fail on demand. It exists
@@ -40,7 +44,10 @@ type Faulty struct {
 	calls  map[Op]int
 }
 
-var _ adapter.Storage = (*Faulty)(nil)
+var (
+	_ adapter.Storage  = (*Faulty)(nil)
+	_ adapter.SetStore = (*Faulty)(nil)
+)
 
 // NewFaulty returns a wrapper around inner that behaves normally until a
 // failure is configured.
@@ -99,84 +106,135 @@ func (f *Faulty) check(op Op) error {
 }
 
 // Set implements adapter.Storage | 实现 adapter.Storage
-func (f *Faulty) Set(key string, value any, expiration time.Duration) error {
+func (f *Faulty) Set(ctx context.Context, key, value string, ttl time.Duration) error {
 	if err := f.check(OpSet); err != nil {
 		return err
 	}
-	return f.inner.Set(key, value, expiration)
+	return f.inner.Set(ctx, key, value, ttl)
+}
+
+// SetNX implements adapter.Storage | 实现 adapter.Storage
+func (f *Faulty) SetNX(ctx context.Context, key, value string, ttl time.Duration) (bool, error) {
+	if err := f.check(OpSetNX); err != nil {
+		return false, err
+	}
+	return f.inner.SetNX(ctx, key, value, ttl)
 }
 
 // SetKeepTTL implements adapter.Storage | 实现 adapter.Storage
-func (f *Faulty) SetKeepTTL(key string, value any) error {
+func (f *Faulty) SetKeepTTL(ctx context.Context, key, value string) error {
 	if err := f.check(OpSetKeepTTL); err != nil {
 		return err
 	}
-	return f.inner.SetKeepTTL(key, value)
+	return f.inner.SetKeepTTL(ctx, key, value)
 }
 
 // Get implements adapter.Storage | 实现 adapter.Storage
-func (f *Faulty) Get(key string) (any, error) {
+func (f *Faulty) Get(ctx context.Context, key string) (string, error) {
 	if err := f.check(OpGet); err != nil {
-		return nil, err
+		return "", err
 	}
-	return f.inner.Get(key)
+	return f.inner.Get(ctx, key)
+}
+
+// GetDel implements adapter.Storage | 实现 adapter.Storage
+func (f *Faulty) GetDel(ctx context.Context, key string) (string, error) {
+	if err := f.check(OpGetDel); err != nil {
+		return "", err
+	}
+	return f.inner.GetDel(ctx, key)
 }
 
 // Delete implements adapter.Storage | 实现 adapter.Storage
-func (f *Faulty) Delete(keys ...string) error {
+func (f *Faulty) Delete(ctx context.Context, keys ...string) error {
 	if err := f.check(OpDelete); err != nil {
 		return err
 	}
-	return f.inner.Delete(keys...)
+	return f.inner.Delete(ctx, keys...)
 }
 
-// Exists implements adapter.Storage. The current contract has no error result,
-// so a failure is reported as false, exactly as the Redis driver does today.
-// Exists 实现 adapter.Storage。当前契约没有错误返回值，
-// 因此故障表现为 false，与 Redis 驱动现在的行为一致。
-func (f *Faulty) Exists(key string) bool {
+// Exists implements adapter.Storage | 实现 adapter.Storage
+func (f *Faulty) Exists(ctx context.Context, key string) (bool, error) {
 	if err := f.check(OpExists); err != nil {
-		return false
+		return false, err
 	}
-	return f.inner.Exists(key)
-}
-
-// Keys implements adapter.Storage | 实现 adapter.Storage
-func (f *Faulty) Keys(pattern string) ([]string, error) {
-	if err := f.check(OpKeys); err != nil {
-		return nil, err
-	}
-	return f.inner.Keys(pattern)
+	return f.inner.Exists(ctx, key)
 }
 
 // Expire implements adapter.Storage | 实现 adapter.Storage
-func (f *Faulty) Expire(key string, expiration time.Duration) error {
+func (f *Faulty) Expire(ctx context.Context, key string, ttl time.Duration) error {
 	if err := f.check(OpExpire); err != nil {
 		return err
 	}
-	return f.inner.Expire(key, expiration)
+	return f.inner.Expire(ctx, key, ttl)
 }
 
 // TTL implements adapter.Storage | 实现 adapter.Storage
-func (f *Faulty) TTL(key string) (time.Duration, error) {
+func (f *Faulty) TTL(ctx context.Context, key string) (time.Duration, error) {
 	if err := f.check(OpTTL); err != nil {
 		return 0, err
 	}
-	return f.inner.TTL(key)
-}
-
-// Clear implements adapter.Storage | 实现 adapter.Storage
-func (f *Faulty) Clear() error {
-	if err := f.check(OpClear); err != nil {
-		return err
-	}
-	return f.inner.Clear()
+	return f.inner.TTL(ctx, key)
 }
 
 // Ping implements adapter.Storage | 实现 adapter.Storage
-func (f *Faulty) Ping() error {
+func (f *Faulty) Ping(ctx context.Context) error {
 	if err := f.check(OpPing); err != nil {
 		return err
 	}
-	return f.inner.Ping()
+	return f.inner.Ping(ctx)
+}
+
+// Scan implements adapter.Storage | 实现 adapter.Storage
+func (f *Faulty) Scan(ctx context.Context, pattern string) iter.Seq2[string, error] {
+	if err := f.check(OpScan); err != nil {
+		return func(yield func(string, error) bool) { yield("", err) }
+	}
+	return f.inner.Scan(ctx, pattern)
+}
+
+// sets returns the set capability of the wrapped driver.
+// sets 返回被包装驱动的集合能力。
+func (f *Faulty) sets() (adapter.SetStore, error) {
+	sets, ok := f.inner.(adapter.SetStore)
+	if !ok {
+		return nil, errors.ErrUnsupported
+	}
+	return sets, nil
+}
+
+// SAdd implements adapter.SetStore; it fails like Set | 实现 adapter.SetStore；故障随 Set
+func (f *Faulty) SAdd(ctx context.Context, key, member string, ttl time.Duration) error {
+	sets, err := f.sets()
+	if err != nil {
+		return err
+	}
+	if err := f.check(OpSet); err != nil {
+		return err
+	}
+	return sets.SAdd(ctx, key, member, ttl)
+}
+
+// SRem implements adapter.SetStore; it fails like Delete | 实现 adapter.SetStore；故障随 Delete
+func (f *Faulty) SRem(ctx context.Context, key string, members ...string) error {
+	sets, err := f.sets()
+	if err != nil {
+		return err
+	}
+	if err := f.check(OpDelete); err != nil {
+		return err
+	}
+	return sets.SRem(ctx, key, members...)
+}
+
+// SMembers implements adapter.SetStore; it fails like Get | 实现 adapter.SetStore；故障随 Get
+func (f *Faulty) SMembers(ctx context.Context, key string) ([]string, error) {
+	sets, err := f.sets()
+	if err != nil {
+		return nil, err
+	}
+	if err := f.check(OpGet); err != nil {
+		return nil, err
+	}
+	return sets.SMembers(ctx, key)
 }

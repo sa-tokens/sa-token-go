@@ -99,7 +99,7 @@ type RegexMatcher struct {
 func newRegexMatcher(pattern string) *RegexMatcher {
 	re, err := regexp.Compile(pattern)
 	if err != nil {
-		// 如果编译失败，返回永不匹配的matcher
+		// 编译失败时返回永不匹配的 matcher；Plugin.RegexMatcher 会记录错误 | never matches; Plugin records the error
 		return &RegexMatcher{regex: regexp.MustCompile("^$")}
 	}
 	return &RegexMatcher{regex: re}

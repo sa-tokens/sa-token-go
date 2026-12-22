@@ -30,18 +30,18 @@ func setupTestManager() *manager.Manager {
 	return mgr
 }
 
-func mockLogin(loginID interface{}) string {
+func mockLogin(loginID string) string {
 	token, _ := stputil.Login(loginID)
 	return token
 }
 
-func mockLoginWithRole(loginID interface{}, roles []string) string {
+func mockLoginWithRole(loginID string, roles []string) string {
 	token, _ := stputil.Login(loginID)
 	stputil.SetRoles(loginID, roles)
 	return token
 }
 
-func mockLoginWithPermission(loginID interface{}, permissions []string) string {
+func mockLoginWithPermission(loginID string, permissions []string) string {
 	token, _ := stputil.Login(loginID)
 	stputil.SetPermissions(loginID, permissions)
 	return token
@@ -269,17 +269,18 @@ func TestParseTag_LoginAndRole(t *testing.T) {
 
 func TestValidate_MultipleChecksInvalid(t *testing.T) {
 	ann := &Annotation{CheckLogin: true, CheckRole: []string{"Admin"}}
-	assert.False(t, ann.Validate())
+	assert.Error(t, ann.Validate())
 }
 
 func TestCheckDisable_DisabledReturnsErrsMessage(t *testing.T) {
 	mgr := setupTestManager()
 	token := mockLogin("user1")
-	// DisableLevel does not revoke tokens (unlike Disable); session stays valid for CheckDisable path.
-	// DisableLevel 不会吊销 token（与 Disable 不同），便于测试封禁中间件分支。
-	err := mgr.DisableLevel("user1", "login", 1, time.Hour)
+	// DisableLevel does not revoke tokens (unlike Disable), but a login ban still
+	// makes them invalid, and the middleware reports the ban.
+	// DisableLevel 不吊销 token（与 Disable 不同），但登录封禁仍使其失效，中间件返回封禁原因。
+	err := mgr.DisableLevel(t.Context(), "user1", "login", 1, time.Hour)
 	assert.NoError(t, err)
-	assert.True(t, stputil.IsLogin(token))
+	assert.False(t, stputil.IsLogin(token))
 
 	handler := GetHandler(okHandler(), &Annotation{CheckDisable: true})
 	w := httptest.NewRecorder()

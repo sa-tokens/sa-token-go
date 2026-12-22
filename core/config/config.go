@@ -1,7 +1,11 @@
 package config
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/sa-tokens/sa-token-go/core/pool"
 )
@@ -44,7 +48,11 @@ const (
 
 // Default configuration constants | 默认配置常量
 const (
-	DefaultTokenName     = "satoken"
+	DefaultTokenName = "satoken"
+	// MinJwtSecretLength is the shortest accepted JWT signing key, the output size
+	// of HS256.
+	// MinJwtSecretLength 是可接受的最短 JWT 签名密钥长度，即 HS256 的输出长度。
+	MinJwtSecretLength   = 32
 	DefaultTimeout       = 2592000 // 30 days in seconds | 30天（秒）
 	DefaultMaxLoginCount = 12      // Maximum concurrent logins | 最大并发登录数
 	DefaultCookiePath    = "/"
@@ -90,6 +98,31 @@ func (op PermissionAndRoleOperation) IsValid() bool {
 	}
 }
 
+// ReplacedRange selects which sessions a new login replaces.
+// ReplacedRange 决定新登录顶掉哪些会话。
+type ReplacedRange string
+
+const (
+	// ReplacedCurrentDevice replaces the session of the same device | 顶掉同一设备的会话
+	ReplacedCurrentDevice ReplacedRange = "CURR_DEVICE"
+	// ReplacedAllDevices replaces the sessions of every device | 顶掉所有设备的会话
+	ReplacedAllDevices ReplacedRange = "ALL_DEVICE"
+)
+
+// OverflowLogoutMode selects how the oldest session is removed when an account
+// exceeds MaxLoginCount.
+// OverflowLogoutMode 决定账号超过 MaxLoginCount 时如何移除最早的会话。
+type OverflowLogoutMode string
+
+const (
+	// OverflowLogout logs the session out | 注销
+	OverflowLogout OverflowLogoutMode = "LOGOUT"
+	// OverflowKickout marks the token as kicked out | 踢下线
+	OverflowKickout OverflowLogoutMode = "KICKOUT"
+	// OverflowReplaced marks the token as replaced | 顶下线
+	OverflowReplaced OverflowLogoutMode = "REPLACED"
+)
+
 // Config Sa-Token configuration | Sa-Token配置
 type Config struct {
 	// TokenName Token name (also used as Cookie name) | Token名称（同时也是Cookie名称）
@@ -101,7 +134,7 @@ type Config struct {
 	// MaxRefresh Threshold for triggering async token renewal (in seconds) | Token自动续期触发阈值（单位：秒，当剩余有效期低于该值时触发异步续期 -1或0代表不限制）
 	MaxRefresh int64
 
-	// RenewInterval Minimum interval between token renewals (ms) | Token最小续期间隔（单位：秒，同一个Token在此时间内只会续期一次 -1或0代表不限制）
+	// RenewInterval Minimum interval between token renewals, in seconds | Token最小续期间隔（单位：秒，同一个Token在此时间内只会续期一次 -1或0代表不限制）
 	RenewInterval int64
 
 	// ActiveTimeout Token minimum activity frequency in seconds. If Token is not accessed for this time, it will be frozen. -1 means no limit | Token最低活跃频率（单位：秒），如果Token超过此时间没有访问，则会被冻结。-1代表不限制，永不冻结
@@ -116,8 +149,10 @@ type Config struct {
 	// MaxLoginCount Maximum number of concurrent logins for the same account, -1 means no limit (only effective when IsConcurrent=true and IsShare=false) | 同一账号最大登录数量，-1代表不限（只有在IsConcurrent=true，IsShare=false时此配置才有效）
 	MaxLoginCount int
 
-	// IsReadBody Try to read Token from request body (default: false) | 是否尝试从请求体里读取Token（默认：false）
-	IsReadBody bool
+	// IsReadQuery reads the token from the URL query. Off by default: URLs end up
+	// in access logs and Referer headers.
+	// IsReadQuery 是否从 URL 查询参数读取 Token。默认关闭：URL 会进入访问日志和 Referer。
+	IsReadQuery bool
 
 	// IsReadHeader Try to read Token from HTTP Header (default: true, recommended) | 是否尝试从Header里读取Token（默认：true，推荐）
 	IsReadHeader bool
@@ -165,11 +200,11 @@ type Config struct {
 	// IsLogoutKeepTokenSession keep Token-Session after logout | 注销后保留 Token-Session
 	IsLogoutKeepTokenSession bool
 
-	// ReplacedRange overrun logout scope: CURR_DEVICE / ALL_DEVICE | 顶号下线范围
-	ReplacedRange string
+	// ReplacedRange overrun logout scope | 顶号下线范围
+	ReplacedRange ReplacedRange
 
-	// OverflowLogoutMode when MaxLoginCount exceeded: LOGOUT / KICKOUT / REPLACED | 溢出并发登录处理
-	OverflowLogoutMode string
+	// OverflowLogoutMode applies when MaxLoginCount is exceeded | 超过 MaxLoginCount 时的处理方式
+	OverflowLogoutMode OverflowLogoutMode
 
 	// TokenPrefix bearer prefix in header e.g. "Bearer " | Token 前缀
 	// 推荐写法带尾部空格，如 "Bearer "，与 Java TOKEN_CONNECTOR_CHAT 空格拼接语义对齐
@@ -185,6 +220,24 @@ type Config struct {
 
 	// RememberMeTimeout Token timeout for remember-me login (seconds), -1 for never expire | 记住我模式下Token超时时间（秒），-1代表永不过期
 	RememberMeTimeout int64
+
+	// RefreshTokenTimeout is the lifetime of a refresh token in seconds, counted
+	// from the sign-in; rotation does not extend it. Default 30 days.
+	// RefreshTokenTimeout 是刷新令牌的有效期（秒），从登录时起算，轮换不延长。默认 30 天。
+	RefreshTokenTimeout int64
+
+	// RefreshAccessTimeout is the lifetime in seconds of an access token issued
+	// by LoginWithRefreshToken or by a refresh. Such a token is not renewed.
+	// Default 2 hours.
+	// RefreshAccessTimeout 是 LoginWithRefreshToken 或刷新所签发访问令牌的有效期（秒），
+	// 这类令牌不续期。默认 2 小时。
+	RefreshAccessTimeout int64
+
+	// RefreshReuseGrace is how long, in seconds, a spent refresh token may be
+	// presented again without ending its chain. 0 disables the grace. Default 10.
+	// RefreshReuseGrace 是已用过的刷新令牌可再次出示而不终结整条链的时长（秒）。
+	// 0 表示不设宽限。默认 10。
+	RefreshReuseGrace int64
 
 	// SameTokenTimeout same-token validity in seconds (default 86400 = 24h) | 服务间调用令牌有效期（秒）
 	SameTokenTimeout int64
@@ -258,7 +311,7 @@ func DefaultConfig() *Config {
 		IsConcurrent:               true,
 		IsShare:                    true,
 		MaxLoginCount:              DefaultMaxLoginCount,
-		IsReadBody:                 false,
+		IsReadQuery:                false,
 		IsReadHeader:               true,
 		IsReadCookie:               false,
 		TokenStyle:                 TokenStyleUUID,
@@ -272,13 +325,16 @@ func DefaultConfig() *Config {
 		LoginType:                  "login",
 		RightNowCreateTokenSession: false,
 		IsLogoutKeepTokenSession:   false,
-		ReplacedRange:              "CURR_DEVICE",
-		OverflowLogoutMode:         "LOGOUT",
+		ReplacedRange:              ReplacedCurrentDevice,
+		OverflowLogoutMode:         OverflowLogout,
 		TokenPrefix:                "",
 		CookieAutoFillPrefix:       false,
 		SafeAuthDefaultService:     "important",
-		RememberMeTimeout:          604800, // 7 days | 7天
-		SameTokenTimeout:           86400,  // 24 hours | 24小时
+		RememberMeTimeout:          7776000, // 90 days, longer than an ordinary login | 90 天，须长于普通登录
+		SameTokenTimeout:           86400,   // 24 hours | 24小时
+		RefreshTokenTimeout:        defaultRefreshTokenTimeout,
+		RefreshAccessTimeout:       defaultRefreshAccessTimeout,
+		RefreshReuseGrace:          10,
 		CheckSameToken:             false,
 		CookieConfig: &CookieConfig{
 			Domain:   "",
@@ -291,11 +347,57 @@ func DefaultConfig() *Config {
 	}
 }
 
-// Validate validates the configuration | 验证配置是否合理
-func (c *Config) Validate() error {
-	// Check TokenName
+// canonical ignores case and surrounding space | 忽略大小写与首尾空格
+func (r ReplacedRange) canonical() ReplacedRange {
+	return ReplacedRange(strings.ToUpper(strings.TrimSpace(string(r))))
+}
+
+func (m OverflowLogoutMode) canonical() OverflowLogoutMode {
+	return OverflowLogoutMode(strings.ToUpper(strings.TrimSpace(string(m))))
+}
+
+// Normalize fills the values a partially populated Config leaves open and keeps
+// MaxRefresh within Timeout. It modifies c; constructors call it on a copy.
+// Normalize 补齐部分填写的 Config 中空缺的值，并把 MaxRefresh 限制在 Timeout 以内。
+// 它会修改 c；构造函数对副本调用。
+func (c *Config) Normalize() {
+	if c.TokenStyle == "" {
+		c.TokenStyle = TokenStyleUUID
+	}
+	// An empty name already means the Authorization header | 空名称本来就表示 Authorization 头
 	if c.TokenName == "" {
-		return fmt.Errorf("TokenName cannot be empty")
+		c.TokenName = "Authorization"
+	}
+	c.ReplacedRange = cmp.Or(c.ReplacedRange.canonical(), ReplacedCurrentDevice)
+	c.OverflowLogoutMode = cmp.Or(c.OverflowLogoutMode.canonical(), OverflowLogout)
+	// A Config that enables no source could read tokens from nowhere but the
+	// query string; the header is the expected default.
+	// 一个来源都没开启的 Config 只能从 query 读 Token；期望的默认来源是 Header。
+	if !c.IsReadHeader && !c.IsReadCookie && !c.IsReadQuery {
+		c.IsReadHeader = true
+	}
+	if c.Timeout != NoLimit && c.MaxRefresh > c.Timeout {
+		c.MaxRefresh = max(c.Timeout/2, 1)
+	}
+}
+
+// Validate checks the configuration without modifying it.
+// Validate 校验配置且不修改它。
+func (c *Config) Validate() error {
+	if c.TokenName == "" {
+		return errors.New("TokenName cannot be empty")
+	}
+
+	// A misspelled mode would silently take the default branch | 写错的取值会悄悄走默认分支
+	switch c.ReplacedRange.canonical() {
+	case "", ReplacedCurrentDevice, ReplacedAllDevices:
+	default:
+		return fmt.Errorf("invalid ReplacedRange: %s", c.ReplacedRange)
+	}
+	switch c.OverflowLogoutMode.canonical() {
+	case "", OverflowLogout, OverflowKickout, OverflowReplaced:
+	default:
+		return fmt.Errorf("invalid OverflowLogoutMode: %s", c.OverflowLogoutMode)
 	}
 
 	// Check TokenStyle
@@ -305,7 +407,12 @@ func (c *Config) Validate() error {
 
 	// Check JWT secret key when using JWT style
 	if c.TokenStyle == TokenStyleJWT && c.JwtSecretKey == "" {
-		return fmt.Errorf("JwtSecretKey is required when TokenStyle is JWT")
+		return errors.New("JwtSecretKey is required when TokenStyle is JWT")
+	}
+	// A short HMAC key can be found by brute force from any issued token.
+	// HMAC 密钥过短时，拿到任意一个令牌即可暴力破解。
+	if c.TokenStyle == TokenStyleJWT && len(c.JwtSecretKey) < MinJwtSecretLength {
+		return fmt.Errorf("JwtSecretKey must be at least %d bytes", MinJwtSecretLength)
 	}
 
 	// Check Timeout
@@ -318,17 +425,21 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("MaxRefresh must be >= -1, got: %d", c.MaxRefresh)
 	}
 
-	// Adjust MaxRefresh if it exceeds Timeout | 如果 MaxRefresh 大于 Timeout，则自动调整为 Timeout/2
-	if c.Timeout != NoLimit && c.MaxRefresh > c.Timeout {
-		c.MaxRefresh = c.Timeout / 2
-		if c.MaxRefresh < 1 {
-			c.MaxRefresh = 1
-		}
-	}
-
 	// Check RenewInterval
 	if c.RenewInterval < NoLimit {
 		return fmt.Errorf("RenewInterval must be >= -1, got: %d", c.RenewInterval)
+	}
+
+	// Refresh-token lifetimes; zero takes the default, see RefreshTTL.
+	// 刷新令牌相关时长；0 取默认值，见 RefreshTTL。
+	if c.RefreshAccessTimeout < 0 || c.RefreshTokenTimeout < 0 {
+		return fmt.Errorf("RefreshTokenTimeout and RefreshAccessTimeout must not be negative, got: %d, %d", c.RefreshTokenTimeout, c.RefreshAccessTimeout)
+	}
+	if c.RefreshTTL() <= c.RefreshAccessTTL() {
+		return fmt.Errorf("RefreshTokenTimeout (%s) must exceed RefreshAccessTimeout (%s)", c.RefreshTTL(), c.RefreshAccessTTL())
+	}
+	if c.RefreshReuseGrace < 0 || c.RefreshReuseGrace > maxRefreshReuseGrace || c.RefreshGrace() >= c.RefreshAccessTTL() {
+		return fmt.Errorf("RefreshReuseGrace must be in [0, %d] and below RefreshAccessTimeout, got: %d", maxRefreshReuseGrace, c.RefreshReuseGrace)
 	}
 
 	// Check ActiveTimeout
@@ -342,36 +453,42 @@ func (c *Config) Validate() error {
 	}
 
 	// Check if at least one read source is enabled
-	if !c.IsReadHeader && !c.IsReadCookie && !c.IsReadBody {
-		return fmt.Errorf("at least one of IsReadHeader, IsReadCookie, or IsReadBody must be true")
+	if !c.IsReadHeader && !c.IsReadCookie && !c.IsReadQuery {
+		return errors.New("at least one of IsReadHeader, IsReadCookie, or IsReadQuery must be true")
+	}
+
+	// Browsers drop such a cookie, and it would travel over plain HTTP.
+	// 浏览器会丢弃这种 Cookie，而且它会走明文 HTTP。
+	if c.CookieConfig != nil && strings.EqualFold(string(c.CookieConfig.SameSite), string(SameSiteNone)) && !c.CookieConfig.Secure {
+		return errors.New("CookieConfig.Secure must be true when SameSite is None")
 	}
 
 	// Validate RenewPoolConfig if set | 如果设置了续期池配置，进行验证
 	if c.RenewPoolConfig != nil {
 		// Check MinSize and MaxSize | 检查最小和最大协程池大小
 		if c.RenewPoolConfig.MinSize <= 0 {
-			return fmt.Errorf("RenewPoolConfig.MinSize must be > 0") // 最小协程池大小必须大于0
+			return errors.New("RenewPoolConfig.MinSize must be > 0") // 最小协程池大小必须大于0
 		}
 		if c.RenewPoolConfig.MaxSize < c.RenewPoolConfig.MinSize {
-			return fmt.Errorf("RenewPoolConfig.MaxSize must be >= RenewPoolConfig.MinSize") // 最大协程池大小必须大于等于最小协程池大小
+			return errors.New("RenewPoolConfig.MaxSize must be >= RenewPoolConfig.MinSize") // 最大协程池大小必须大于等于最小协程池大小
 		}
 
 		// Check ScaleUpRate and ScaleDownRate | 检查扩容和缩容阈值
 		if c.RenewPoolConfig.ScaleUpRate <= 0 || c.RenewPoolConfig.ScaleUpRate > 1 {
-			return fmt.Errorf("RenewPoolConfig.ScaleUpRate must be between 0 and 1") // 扩容阈值必须在0和1之间
+			return errors.New("RenewPoolConfig.ScaleUpRate must be between 0 and 1") // 扩容阈值必须在0和1之间
 		}
 		if c.RenewPoolConfig.ScaleDownRate < 0 || c.RenewPoolConfig.ScaleDownRate > 1 {
-			return fmt.Errorf("RenewPoolConfig.ScaleDownRate must be between 0 and 1") // 缩容阈值必须在0和1之间
+			return errors.New("RenewPoolConfig.ScaleDownRate must be between 0 and 1") // 缩容阈值必须在0和1之间
 		}
 
 		// Check CheckInterval | 检查检查间隔
 		if c.RenewPoolConfig.CheckInterval <= 0 {
-			return fmt.Errorf("RenewPoolConfig.CheckInterval must be a positive duration") // 检查间隔必须是一个正值
+			return errors.New("RenewPoolConfig.CheckInterval must be a positive duration") // 检查间隔必须是一个正值
 		}
 
 		// Check Expiry | 检查过期时间
 		if c.RenewPoolConfig.Expiry <= 0 {
-			return fmt.Errorf("RenewPoolConfig.Expiry must be a positive duration") // 过期时间必须是正值
+			return errors.New("RenewPoolConfig.Expiry must be a positive duration") // 过期时间必须是正值
 		}
 	}
 
@@ -432,6 +549,38 @@ func (c *Config) SetRenewInterval(interval int64) *Config {
 	return c
 }
 
+// Defaults and bounds of the refresh-token settings | 刷新令牌配置的默认值与上限
+const (
+	defaultRefreshTokenTimeout  = 30 * 24 * 60 * 60 // 30 days | 30 天
+	defaultRefreshAccessTimeout = 2 * 60 * 60       // 2 hours | 2 小时
+	maxRefreshReuseGrace        = 60
+)
+
+// RefreshTTL is RefreshTokenTimeout as a duration, the default when a
+// hand-built Config leaves it unset.
+// RefreshTTL 是 RefreshTokenTimeout 对应的时长；手工构造的 Config 未设置时取默认值。
+func (c *Config) RefreshTTL() time.Duration {
+	if c.RefreshTokenTimeout <= 0 {
+		return defaultRefreshTokenTimeout * time.Second
+	}
+	return time.Duration(c.RefreshTokenTimeout) * time.Second
+}
+
+// RefreshAccessTTL is RefreshAccessTimeout as a duration, the default when unset.
+// RefreshAccessTTL 是 RefreshAccessTimeout 对应的时长；未设置时取默认值。
+func (c *Config) RefreshAccessTTL() time.Duration {
+	if c.RefreshAccessTimeout <= 0 {
+		return defaultRefreshAccessTimeout * time.Second
+	}
+	return time.Duration(c.RefreshAccessTimeout) * time.Second
+}
+
+// RefreshGrace is RefreshReuseGrace as a duration; zero means strict.
+// RefreshGrace 是 RefreshReuseGrace 对应的时长；0 表示严格模式。
+func (c *Config) RefreshGrace() time.Duration {
+	return time.Duration(max(c.RefreshReuseGrace, 0)) * time.Second
+}
+
 // SetActiveTimeout Set active timeout duration | 设置活跃超时时间
 func (c *Config) SetActiveTimeout(timeout int64) *Config {
 	c.ActiveTimeout = timeout
@@ -456,9 +605,9 @@ func (c *Config) SetMaxLoginCount(count int) *Config {
 	return c
 }
 
-// SetIsReadBody Set whether to read Token from body | 设置是否从请求体读取Token
-func (c *Config) SetIsReadBody(isReadBody bool) *Config {
-	c.IsReadBody = isReadBody
+// SetIsReadQuery sets whether to read the token from the URL query | 设置是否从 URL 查询参数读取Token
+func (c *Config) SetIsReadQuery(isReadQuery bool) *Config {
+	c.IsReadQuery = isReadQuery
 	return c
 }
 

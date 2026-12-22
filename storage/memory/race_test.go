@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"github.com/sa-tokens/sa-token-go/core/adapter/storagetest"
 	"sync"
 	"testing"
 	"time"
@@ -15,7 +16,7 @@ func TestConcurrentReadWhileMutatingInPlace(t *testing.T) {
 	storage := NewStorage()
 
 	const key = "k"
-	if err := storage.Set(key, "v0", time.Minute); err != nil {
+	if err := storage.Set(t.Context(), key, "v0", time.Minute); err != nil {
 		t.Fatalf("Set(%q) = %v, want nil", key, err)
 	}
 
@@ -25,35 +26,35 @@ func TestConcurrentReadWhileMutatingInPlace(t *testing.T) {
 	// Writers that mutate the stored item in place | 原地修改条目的写入方
 	wg.Go(func() {
 		for range rounds {
-			_ = storage.SetKeepTTL(key, "v1")
+			_ = storage.SetKeepTTL(t.Context(), key, "v1")
 		}
 	})
 	wg.Go(func() {
 		for range rounds {
-			_ = storage.Expire(key, time.Minute)
+			_ = storage.Expire(t.Context(), key, time.Minute)
 		}
 	})
 
 	// Readers that used to inspect the item after unlocking | 过去在解锁后才检查条目的读取方
 	wg.Go(func() {
 		for range rounds {
-			_, _ = storage.Get(key)
+			_, _ = storage.Get(t.Context(), key)
 		}
 	})
 	wg.Go(func() {
 		for range rounds {
-			_ = storage.Exists(key)
+			_ = storagetest.Has(storage, key)
 		}
 	})
 	wg.Go(func() {
 		for range rounds {
-			_, _ = storage.TTL(key)
+			_, _ = storage.TTL(t.Context(), key)
 		}
 	})
 
 	wg.Wait()
 
-	got, err := storage.Get(key)
+	got, err := storage.Get(t.Context(), key)
 	if err != nil {
 		t.Fatalf("Get(%q) = %v, want nil", key, err)
 	}

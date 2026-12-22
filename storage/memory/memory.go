@@ -1,51 +1,81 @@
+// Package memory is an in-process storage driver.
+// memory 包是进程内存储驱动。
 package memory
 
 import (
 	"context"
 	"errors"
+	"iter"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/sa-tokens/sa-token-go/core/adapter"
+	"github.com/sa-tokens/sa-token-go/core/errs"
 )
 
 var (
 	// ErrKeyNotFound 键不存在错误
-	ErrKeyNotFound = errors.New("key not found")
+	ErrKeyNotFound = adapter.ErrNotFound
 	// ErrKeyExpired 键已过期错误
-	ErrKeyExpired = errors.New("key expired")
+	ErrKeyExpired error = expiredError{}
+)
+
+// expiredError keeps its own identity and text while also matching
+// adapter.ErrNotFound, because an expired key is a missing key.
+// expiredError 保留自己的身份与错误文本，同时匹配 adapter.ErrNotFound：过期的键就是不存在的键。
+type expiredError struct{}
+
+func (expiredError) Error() string { return "key expired" }
+
+func (expiredError) Is(target error) bool { return target == adapter.ErrNotFound }
+
+var (
+	_ adapter.Storage  = (*Storage)(nil)
+	_ adapter.SetStore = (*Storage)(nil)
 )
 
 // item 存储项
 type item struct {
-	value      any
-	expiration int64 // 过期时间戳（0表示永不过期）
+	value      string
+	members    map[string]struct{} // Non-nil for a set | 集合类型时非 nil
+	expiration int64               // 过期时刻，Unix 纳秒（0 表示永不过期）
 }
 
 // isExpired 检查是否过期（使用传入的时间戳避免重复调用）
-func (i *item) isExpired(now int64) bool {
-	return i.expiration > 0 && now > i.expiration
+func (i item) isExpired(now int64) bool {
+	return i.expiration > 0 && now >= i.expiration
+}
+
+// expireAt turns a ttl into an absolute Unix time in nanoseconds; ttl <= 0 means never.
+// expireAt 把 ttl 换算为 Unix 纳秒时间戳；ttl <= 0 表示永不过期。
+func expireAt(ttl time.Duration) int64 {
+	if ttl <= 0 {
+		return 0
+	}
+	return time.Now().Add(ttl).UnixNano()
 }
 
 // Storage 内存存储实现
 type Storage struct {
-	data       map[string]*item
+	data       map[string]item
 	mu         sync.RWMutex
 	cancelFunc context.CancelFunc // 用于停止清理协程
 	closed     bool
 }
 
 // NewStorage 创建内存存储
-func NewStorage() adapter.Storage {
+func NewStorage() *Storage {
 	return NewStorageWithCleanupInterval(time.Minute)
 }
 
 // NewStorageWithCleanupInterval 创建内存存储
-func NewStorageWithCleanupInterval(interval time.Duration) adapter.Storage {
+func NewStorageWithCleanupInterval(interval time.Duration) *Storage {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Storage{
-		data:       make(map[string]*item),
+		data:       make(map[string]item),
 		cancelFunc: cancel,
 	}
 	// 启动清理协程
@@ -53,92 +83,107 @@ func NewStorageWithCleanupInterval(interval time.Duration) adapter.Storage {
 	return s
 }
 
-// load returns a copy of the item stored at key, taken while holding the read lock.
-// load 在持有读锁的情况下返回 key 对应条目的副本。
-//
-// Callers must not read fields through the *item kept in the map after the lock
-// is released: SetKeepTTL and Expire modify that item in place, so such a read
-// races with them. Working on a copy keeps every later check lock-free and safe.
-// 释放锁之后不能再通过 map 里的 *item 读字段：SetKeepTTL 与 Expire 会原地修改该条目，
-// 这样的读取会与它们产生数据竞争。拿到副本后，后续判断无需加锁也是安全的。
-func (s *Storage) load(key string) (item, bool) {
+// lookup returns the live item at key. The caller holds the lock. Expired items
+// are left for the cleanup goroutine: deleting them later, outside the lock,
+// could remove a value written in the meantime.
+// lookup 返回 key 处未过期的条目，调用方需持有锁。过期条目留给清理协程处理：
+// 在锁外延迟删除可能删掉期间新写入的值。
+func (s *Storage) lookup(key string) (item, error) {
+	it, ok := s.data[key]
+	switch {
+	case !ok:
+		return item{}, ErrKeyNotFound
+	case it.isExpired(time.Now().UnixNano()):
+		return item{}, ErrKeyExpired
+	}
+	return it, nil
+}
+
+// load is lookup under the read lock | 在读锁下执行 lookup
+func (s *Storage) load(key string) (item, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-
-	it, exists := s.data[key]
-	if !exists {
-		return item{}, false
-	}
-	return *it, true
-}
-
-// Set 设置键值对
-func (s *Storage) Set(key string, value any, expiration time.Duration) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	var exp int64
-	if expiration > 0 {
-		exp = time.Now().Add(expiration).Unix()
-	}
-
-	s.data[key] = &item{
-		value:      value,
-		expiration: exp,
-	}
-
-	return nil
-}
-
-// SetKeepTTL Sets value without modifying TTL | 设置键值但保持原有TTL不变
-func (s *Storage) SetKeepTTL(key string, value any) error {
-	now := time.Now().Unix()
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	item, exists := s.data[key]
-	if !exists {
-		// 键不存在，返回错误（与Redis保持一致）
-		return ErrKeyNotFound
-	}
-
-	// If expired, treat as not found | 如果已经过期，则视为不存在
-	if item.isExpired(now) {
-		delete(s.data, key)
-		return ErrKeyExpired
-	}
-
-	// Replace value only, keep original expiration | 仅更新value，保持expiration不变
-	item.value = value
-
-	return nil
+	return s.lookup(key)
 }
 
 // Get 获取值
-func (s *Storage) Get(key string) (any, error) {
-	now := time.Now().Unix()
-
-	item, exists := s.load(key)
-
-	if !exists {
-		return nil, ErrKeyNotFound
+func (s *Storage) Get(ctx context.Context, key string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-
-	if item.isExpired(now) {
-		// 异步删除过期项
-		go s.Delete(key)
-		return nil, ErrKeyExpired
+	it, err := s.load(key)
+	if err == nil && it.members != nil {
+		return "", errs.ErrInvalidValueType
 	}
+	return it.value, err
+}
 
-	return item.value, nil
+// Set 设置键值对
+func (s *Storage) Set(ctx context.Context, key, value string, ttl time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data[key] = item{value: value, expiration: expireAt(ttl)}
+	return nil
+}
+
+// SetNX 仅当键不存在时写入
+func (s *Storage) SetNX(ctx context.Context, key, value string, ttl time.Duration) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.lookup(key); err == nil {
+		return false, nil
+	}
+	s.data[key] = item{value: value, expiration: expireAt(ttl)}
+	return true, nil
+}
+
+// SetKeepTTL 设置键值但保持原有TTL不变
+func (s *Storage) SetKeepTTL(ctx context.Context, key, value string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	it, err := s.lookup(key)
+	if err != nil {
+		return err
+	}
+	it.value, it.members = value, nil
+	s.data[key] = it
+	return nil
+}
+
+// GetDel 原子地读取并删除键
+func (s *Storage) GetDel(ctx context.Context, key string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	it, err := s.lookup(key)
+	if err != nil {
+		return "", err
+	}
+	if it.members != nil {
+		return "", errs.ErrInvalidValueType
+	}
+	delete(s.data, key)
+	return it.value, nil
 }
 
 // Delete 删除键
-func (s *Storage) Delete(keys ...string) error {
+func (s *Storage) Delete(ctx context.Context, keys ...string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
 	for _, key := range keys {
 		delete(s.data, key)
 	}
@@ -146,96 +191,160 @@ func (s *Storage) Delete(keys ...string) error {
 }
 
 // Exists 检查键是否存在
-func (s *Storage) Exists(key string) bool {
-	now := time.Now().Unix()
-
-	item, exists := s.load(key)
-
-	if !exists {
-		return false
+func (s *Storage) Exists(ctx context.Context, key string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
-
-	if item.isExpired(now) {
-		// 异步删除过期项
-		go s.Delete(key)
-		return false
-	}
-
-	return true
+	_, err := s.load(key)
+	return err == nil, nil
 }
 
-// Keys 获取匹配模式的所有键
-func (s *Storage) Keys(pattern string) ([]string, error) {
-	now := time.Now().Unix()
+// Expire 设置键的过期时间
+func (s *Storage) Expire(ctx context.Context, key string, ttl time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	it, err := s.lookup(key)
+	if err != nil {
+		return err
+	}
+	it.expiration = expireAt(ttl)
+	s.data[key] = it
+	return nil
+}
+
+// TTL 获取键的剩余生存时间
+func (s *Storage) TTL(ctx context.Context, key string) (time.Duration, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	it, err := s.load(key)
+	if err != nil {
+		return 0, err
+	}
+	if it.expiration == 0 {
+		return adapter.NoExpiry, nil
+	}
+	// Rounded up to a whole second, like the Redis TTL command, so a live key
+	// never reports zero.
+	// 向上取整到秒（与 Redis 的 TTL 命令一致），存活的键不会报告 0。
+	remaining := time.Duration(max(it.expiration-time.Now().UnixNano(), 0))
+	return (remaining + time.Second - 1).Truncate(time.Second), nil
+}
+
+// SAdd 向集合添加成员，有效期只增不减
+func (s *Storage) SAdd(ctx context.Context, key, member string, ttl time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	it, err := s.lookup(key)
+	switch {
+	case err != nil: // New or expired set | 新建或已过期的集合
+		it = item{members: map[string]struct{}{}, expiration: expireAt(ttl)}
+	case it.members == nil:
+		return errs.ErrInvalidValueType
+	case it.expiration != 0:
+		if next := expireAt(ttl); next == 0 || next > it.expiration {
+			it.expiration = next
+		}
+	}
+	it.members[member] = struct{}{}
+	s.data[key] = it
+	return nil
+}
+
+// SRem 删除集合成员，集合为空时删除键
+func (s *Storage) SRem(ctx context.Context, key string, members ...string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	it, err := s.lookup(key)
+	if err != nil {
+		return nil
+	}
+	if it.members == nil {
+		return errs.ErrInvalidValueType
+	}
+	for _, member := range members {
+		delete(it.members, member)
+	}
+	if len(it.members) == 0 {
+		delete(s.data, key)
+	}
+	return nil
+}
+
+// SMembers 返回集合成员的快照
+func (s *Storage) SMembers(ctx context.Context, key string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	it, err := s.lookup(key)
+	if err != nil {
+		return nil, nil
+	}
+	if it.members == nil {
+		return nil, errs.ErrInvalidValueType
+	}
+	return slices.Collect(maps.Keys(it.members)), nil
+}
+
+// Scan yields a snapshot of the matching keys, so the loop body may write.
+// Scan 产出匹配键的快照，因此循环体内可以写入。
+func (s *Storage) Scan(ctx context.Context, pattern string) iter.Seq2[string, error] {
+	return func(yield func(string, error) bool) {
+		if err := ctx.Err(); err != nil {
+			yield("", err)
+			return
+		}
+		for _, key := range s.matching(pattern) {
+			if !yield(key, nil) {
+				return
+			}
+		}
+	}
+}
+
+// matching 返回匹配模式且未过期的键
+func (s *Storage) matching(pattern string) []string {
+	now := time.Now().UnixNano()
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	keys := make([]string, 0, 16) // 预分配容量
-	for key, item := range s.data {
-		if item.isExpired(now) {
-			continue
-		}
-		if matchPattern(key, pattern) {
+	for key, it := range s.data {
+		if !it.isExpired(now) && matchPattern(key, pattern) {
 			keys = append(keys, key)
 		}
 	}
-
-	return keys, nil
+	return keys
 }
 
-// Expire 设置键的过期时间
-func (s *Storage) Expire(key string, expiration time.Duration) error {
+// Reset removes every key. It is meant for tests.
+// Reset 删除所有键，供测试使用。
+func (s *Storage) Reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	item, exists := s.data[key]
-	if !exists {
-		return ErrKeyNotFound
-	}
-
-	if expiration > 0 {
-		item.expiration = time.Now().Add(expiration).Unix()
-	} else {
-		item.expiration = 0 // 永不过期
-	}
-
-	return nil
-}
-
-// TTL 获取键的剩余生存时间
-func (s *Storage) TTL(key string) (time.Duration, error) {
-	now := time.Now().Unix()
-
-	item, exists := s.load(key)
-
-	if !exists {
-		return -2 * time.Second, ErrKeyNotFound
-	}
-
-	if item.expiration == 0 {
-		return -1 * time.Second, nil // 永不过期
-	}
-
-	ttl := item.expiration - now
-	if ttl < 0 {
-		return -2 * time.Second, nil // 已过期
-	}
-
-	return time.Duration(ttl) * time.Second, nil
-}
-
-// Clear 清空所有数据
-func (s *Storage) Clear() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.data = make(map[string]*item)
-	return nil
+	clear(s.data)
 }
 
 // Ping 检查存储可用性
-func (s *Storage) Ping() error {
+func (s *Storage) Ping(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -278,23 +387,12 @@ func (s *Storage) cleanup(ctx context.Context, interval time.Duration) {
 
 // removeExpiredItems 批量删除过期项
 func (s *Storage) removeExpiredItems() {
-	now := time.Now().Unix()
+	now := time.Now().UnixNano()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// 批量收集过期键
-	expiredKeys := make([]string, 0, 8)
-	for key, item := range s.data {
-		if item.isExpired(now) {
-			expiredKeys = append(expiredKeys, key)
-		}
-	}
-
-	// 批量删除
-	for _, key := range expiredKeys {
-		delete(s.data, key)
-	}
+	maps.DeleteFunc(s.data, func(_ string, it item) bool { return it.isExpired(now) })
 }
 
 // matchPattern 简单的模式匹配

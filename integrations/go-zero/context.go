@@ -3,6 +3,7 @@ package gozero
 import (
 	"context"
 	"io"
+	"maps"
 	"net/http"
 
 	"github.com/sa-tokens/sa-token-go/core/adapter"
@@ -30,6 +31,11 @@ func (c *GoZeroContext) Request() *http.Request {
 	return c.r
 }
 
+// Context returns the context of the request | 返回请求的 context
+func (g *GoZeroContext) Context() context.Context {
+	return g.r.Context()
+}
+
 // GetHeader gets request header | 获取请求头
 func (c *GoZeroContext) GetHeader(key string) string {
 	return c.r.Header.Get(key)
@@ -38,9 +44,7 @@ func (c *GoZeroContext) GetHeader(key string) string {
 // GetHeaders gets all request headers | 获取所有请求头
 func (c *GoZeroContext) GetHeaders() map[string][]string {
 	headers := make(map[string][]string)
-	for key, values := range c.r.Header {
-		headers[key] = values
-	}
+	maps.Copy(headers, c.r.Header)
 	return headers
 }
 
@@ -53,9 +57,7 @@ func (c *GoZeroContext) GetQuery(key string) string {
 func (c *GoZeroContext) GetQueryAll() map[string][]string {
 	query := c.r.URL.Query()
 	params := make(map[string][]string)
-	for key, values := range query {
-		params[key] = values
-	}
+	maps.Copy(params, query)
 	return params
 }
 
@@ -156,27 +158,27 @@ func (c *GoZeroContext) SetCookieWithOptions(options *adapter.CookieOptions) {
 }
 
 // Set sets context value | 设置上下文值
-func (c *GoZeroContext) Set(key string, value interface{}) {
+func (c *GoZeroContext) Set(key string, value any) {
 	c.ctx = context.WithValue(c.ctx, key, value)
 	c.r = c.r.WithContext(c.ctx)
 }
 
 // SetKey stores a value using typed ctxKey (preferred for Sa-Token internal keys).
 // SetKey 使用类型安全的 ctxKey 存值（Sa-Token 内部键推荐使用）。
-func (c *GoZeroContext) SetKey(key ctxKey, value interface{}) {
+func (c *GoZeroContext) SetKey(key ctxKey, value any) {
 	c.ctx = context.WithValue(c.ctx, key, value)
 	c.r = c.r.WithContext(c.ctx)
 }
 
 // GetKey gets a value by typed ctxKey.
 // GetKey 按类型安全的 ctxKey 取值。
-func (c *GoZeroContext) GetKey(key ctxKey) (interface{}, bool) {
+func (c *GoZeroContext) GetKey(key ctxKey) (any, bool) {
 	v := c.ctx.Value(key)
 	return v, v != nil
 }
 
 // Get gets context value | 获取上下文值
-func (c *GoZeroContext) Get(key string) (interface{}, bool) {
+func (c *GoZeroContext) Get(key string) (any, bool) {
 	value := c.ctx.Value(key)
 	return value, value != nil
 }
@@ -191,15 +193,6 @@ func (c *GoZeroContext) GetString(key string) string {
 		return str
 	}
 	return ""
-}
-
-// MustGet must get value from context (panics if not found) | 必须获取上下文值（未找到则panic）
-func (c *GoZeroContext) MustGet(key string) any {
-	value := c.ctx.Value(key)
-	if value == nil {
-		panic("key not found: " + key)
-	}
-	return value
 }
 
 // Abort marks adapter state only; go-zero middleware must return to stop the chain.
